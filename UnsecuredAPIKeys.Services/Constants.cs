@@ -32,6 +32,20 @@ public static class LiteLimits
     public const int VERIFICATION_BATCH_SIZE = 50;
 
     /// <summary>
+    /// Number of existing "Valid" keys re-checked each cycle. Keys that were valid when
+    /// scanned can be revoked later; without a rolling re-check they stay marked Valid
+    /// forever because MAX_VALID_KEYS (1,000,000) is never reached.
+    /// </summary>
+    public const int REVERIFY_BATCH_SIZE = 100;
+
+    /// <summary>
+    /// Minimum age before a "Valid" key is checked again by the rolling re-verifier.
+    /// A long-running verifier therefore keeps the valid pool fresh without hammering
+    /// keys that were just confirmed.
+    /// </summary>
+    public const int REVERIFY_STALE_MINUTES = 90;
+
+    /// <summary>
     /// How long a key that could not be verified (HTTP 429/5xx, suspended project, network
     /// error) is left alone before the verifier retries it. Prevents tight retry loops.
     /// </summary>

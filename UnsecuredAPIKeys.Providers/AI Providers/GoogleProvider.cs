@@ -305,6 +305,29 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
             {
                 if (errorStatus == "PERMISSION_DENIED" && errorReason != "API_KEY_INVALID")
                 {
+                    var lowerMessage = (errorMessage ?? string.Empty).ToLowerInvariant();
+
+                    // A disabled/blocked key or disabled API service is not usable.
+                    // Keeping it as ValidationUnavailable would leave it marked
+                    // "Valid" forever, which is exactly how dead Gemini keys leaked
+                    // into the shared pool.
+                    bool serviceBlocked =
+                        errorReason == "ACCESS_DENIED" ||
+                        lowerMessage.Contains("permission denied on the service") ||
+                        lowerMessage.Contains("api has not been used") ||
+                        lowerMessage.Contains("service disabled") ||
+                        lowerMessage.Contains("has been disabled") ||
+                        lowerMessage.Contains("is not allowed to use");
+
+                    if (serviceBlocked)
+                    {
+                        var blockedResult = ValidationResult.IsUnauthorized(
+                            statusCode,
+                            $"Google AI blocked the key ({errorReason ?? "PERMISSION_DENIED"}): {TruncateResponse(errorMessage ?? "Access denied")}");
+                        blockedResult.RawResponse = TruncateResponse(jsonBody);
+                        return blockedResult;
+                    }
+
                     var restrictedResult = new ValidationResult
                     {
                         Status = ValidationAttemptStatus.ValidationUnavailable,

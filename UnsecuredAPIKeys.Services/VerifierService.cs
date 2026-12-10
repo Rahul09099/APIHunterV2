@@ -175,16 +175,32 @@ public class VerifierService(
             Console.WriteLine($"[dim]Current valid keys: [yellow]{currentValidCount}[/] / [yellow]{LiteLimits.MAX_VALID_KEYS}[/][/]");
         }
 
-        if (reVerifyOnly || currentValidCount >= LiteLimits.MAX_VALID_KEYS)
+        int processed;
+        if (reVerifyOnly)
         {
-            // Re-verify existing valid keys to ensure they're still valid
-            await ReVerifyExistingKeysAsync();
+            // Explicit re-verify mode: re-check every valid key not already
+            // touched in this run.
+            processed = await ReVerifyExistingKeysAsync(includeFresh: true);
+        }
+        else if (currentValidCount >= LiteLimits.MAX_VALID_KEYS)
+        {
+            processed = await ReVerifyExistingKeysAsync(includeFresh: false);
         }
         else
         {
-            // Verify unverified keys until we reach the limit
-            await VerifyNewKeysAsync(LiteLimits.MAX_VALID_KEYS - currentValidCount);
+            // Always verify new keys, but also rotate a slice of existing valid
+            // keys through re-verification. Without this, a key that is revoked
+            // after being marked Valid stays "Valid" forever, because the growth
+            // limit (MAX_VALID_KEYS = 1,000,000) is never reached.
+            var newProcessed = await VerifyNewKeysAsync(
+                LiteLimits.MAX_VALID_KEYS - currentValidCount);
+            var reProcessed = await ReVerifyExistingKeysAsync(includeFresh: false);
+            processed = newProcessed + reProcessed;
         }
+
+        // Only stop when a full cycle had nothing to do. New-key verification and
+        // re-verification must not mark each other idle.
+        _isIdle = processed == 0;
 
         // Display summary only if not idle
         if (!_isIdle)
@@ -206,13 +222,20 @@ public class VerifierService(
         }
     }
 
-    private async Task ReVerifyExistingKeysAsync()
+    private async Task<int> ReVerifyExistingKeysAsync(bool includeFresh)
     {
         Console.WriteLine("[dim]Re-verifying existing valid keys...[/]");
 
+        // Explicit re-verify mode re-checks everything not already checked in
+        // this run. The rolling path only touches keys older than
+        // REVERIFY_STALE_MINUTES so a freshly confirmed key is not hammered.
+        var cutoff = includeFresh
+            ? _serviceStartTime
+            : DateTime.UtcNow.AddMinutes(-LiteLimits.REVERIFY_STALE_MINUTES);
+
         // Get oldest verified keys first (filtered by selected types if applicable)
         var query = dbContext.APIKeys.Where(k => (k.Status == ApiStatusEnum.Valid || k.Status == ApiStatusEnum.ValidNoCredits)
-            && (k.LastCheckedUTC == null || k.LastCheckedUTC < _serviceStartTime));
+            && (k.LastCheckedUTC == null || k.LastCheckedUTC < cutoff));
             
         if (_selectedApiTypes != null && _selectedApiTypes.Count > 0)
         {
@@ -220,20 +243,17 @@ public class VerifierService(
         }
         var keysToReVerify = await query
             .OrderBy(k => k.LastCheckedUTC)
-            .Take(LiteLimits.VERIFICATION_BATCH_SIZE)
+            .Take(LiteLimits.REVERIFY_BATCH_SIZE)
             .ToListAsync(_cancellationTokenSource!.Token);
 
         if (keysToReVerify.Count == 0)
         {
             if (!_isIdle)
             {
-                Console.WriteLine("[yellow]All existing valid keys have been re-verified in this run.[/]");
-                _isIdle = true;
+                Console.WriteLine("[yellow]No stale valid keys need re-verification.[/]");
             }
-            return;
+            return 0;
         }
-
-        _isIdle = false;
 
         await AnsiConsole.Progress()
             .StartAsync(async ctx =>
@@ -266,9 +286,11 @@ public class VerifierService(
                     }
                 });
             });
+
+        return keysToReVerify.Count;
     }
 
-    private async Task VerifyNewKeysAsync(int neededCount)
+    private async Task<int> VerifyNewKeysAsync(int neededCount)
     {
         if (!_isIdle)
         {
@@ -317,12 +339,9 @@ public class VerifierService(
             if (!_isIdle)
             {
                 Console.WriteLine("[yellow]No unverified keys available.[/]");
-                _isIdle = true;
             }
-            return;
+            return 0;
         }
-
-        _isIdle = false;
 
         await AnsiConsole.Progress()
             .StartAsync(async ctx =>
@@ -360,6 +379,8 @@ public class VerifierService(
                     }
                 });
             });
+
+        return keysToVerify.Count;
     }
 
     private async Task<bool> VerifyKeyAsync(DBContext localDb, APIKey key)
@@ -524,22 +545,20 @@ public class VerifierService(
                         continue;
 
                     case Providers.Common.ValidationAttemptStatus.Unauthorized:
-                        // If the provider explicitly says "leaked", trust it and stop trying others.
-                        if (result.Detail?.Contains("leaked", StringComparison.OrdinalIgnoreCase) == true)
-                        {
-                            key.Status = ApiStatusEnum.Invalid;
-                            key.ValidationResponse = result.Detail;
-                            // Reset error count as this is a definitive result, not a transient error
-                            key.ErrorCount = 0; 
-                            
-                            // Optimization: Purge references for invalid keys to save space
-                            await PurgeKeyReferencesAsync(localDb, key);
-                            
-                            return false; // Stop checking other providers
-                        }
+                        // The assigned provider explicitly rejected the key. Treat that
+                        // as definitive: don't let a broad fallback regex (PiAPI matches
+                        // any 32+ char alphanumeric token) "rescue" a revoked key and
+                        // keep it marked Valid. The leaked case is the same outcome.
+                        key.Status = ApiStatusEnum.Invalid;
+                        key.ValidationResponse = result.Detail ?? "Unauthorized";
+                        key.ErrorCount = 0;
+                        Interlocked.Increment(ref _invalidCount);
+                        MetricsService.Instance.RecordInvalid();
 
-                        // This provider explicitly rejected it - try next provider
-                        continue;
+                        // Optimization: Purge references for invalid keys to save space
+                        await PurgeKeyReferencesAsync(localDb, key);
+
+                        return false;
 
                     case Providers.Common.ValidationAttemptStatus.NetworkError:
                         // Network error - don't try other providers, just increment error count
@@ -609,8 +628,9 @@ public class VerifierService(
                 .Where(r => r.APIKeyId == key.Id)
                 .ExecuteDeleteAsync();
 
-            // 2. Strip large text fields to leave only a lightweight ~60 byte tombstone
-            key.ValidationResponse = null;
+            // 2. Strip large text fields, but keep the provider's rejection reason.
+            //    ValidationResponse is the only proof of why the key was invalidated;
+            //    clearing it made every dead key indistinguishable (and unreviewable).
             key.Metadata = null;
             key.Balance = null;
             key.AccountTier = null;

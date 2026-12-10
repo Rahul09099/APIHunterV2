@@ -19,7 +19,25 @@ services.AddLogging(builder => builder
 services.AddHttpClient();
 services.AddMemoryCache();
 services.AddDbContextFactory<DBContext>(options =>
-    options.UseSqlite($"Data Source={AppInfo.DatabaseName}"));
+{
+    // The hosted scanner writes to PostgreSQL via POSTGRES_CONNECTION_STRING.
+    // The CLI must be able to run that same verifier against the shared pool
+    // (e.g. for a repair pass) instead of only the local SQLite file.
+    var postgres = Environment.GetEnvironmentVariable("POSTGRES_CONNECTION_STRING");
+    if (!string.IsNullOrWhiteSpace(postgres))
+    {
+        options.UseNpgsql(
+            DBContext.ConvertPostgresUrl(postgres),
+            npgsqlOptions => npgsqlOptions.EnableRetryOnFailure(
+                maxRetryCount: 5,
+                maxRetryDelay: TimeSpan.FromSeconds(10),
+                errorCodesToAdd: null));
+    }
+    else
+    {
+        options.UseSqlite($"Data Source={AppInfo.DatabaseName}");
+    }
+});
 
 // Server Credential Services
 services.AddSingleton<UnsecuredAPIKeys.Providers.ServerProviders.Services.IContextExtractor, UnsecuredAPIKeys.Providers.ServerProviders.Services.ContextExtractor>();
@@ -67,7 +85,17 @@ try
         protectionService,
         migrationGuard);
     dbService = new DatabaseService(dbContext, storageService);
-    await dbService.InitializeDatabaseAsync();
+
+    // A verifier-only automation run must not execute the full maintenance
+    // bootstrap (schema repair + purge of 1M+ invalid rows) just to check keys.
+    if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("VERIFIER_MODE")))
+    {
+        await dbService.InitializeDatabaseAsync();
+    }
+    else
+    {
+        Console.WriteLine("[DB] Automation verifier run: schema bootstrap skipped.");
+    }
 }
 catch (Exception ex)
 {
@@ -77,6 +105,53 @@ catch (Exception ex)
 
 // Display banner
 DisplayBanner();
+
+// Non-interactive automation mode. Set VERIFIER_MODE=reverify (or "new") and
+// optionally VERIFIER_TYPES=ElevenLabs,Unsplash,... to run without the menu.
+// This is what lets a scheduled repair job fix stale keys headlessly.
+var verifierModeEnv = Environment.GetEnvironmentVariable("VERIFIER_MODE");
+if (!string.IsNullOrWhiteSpace(verifierModeEnv))
+{
+    HashSet<ApiTypeEnum>? automationTypes = null;
+    var rawTypes = Environment.GetEnvironmentVariable("VERIFIER_TYPES");
+    if (!string.IsNullOrWhiteSpace(rawTypes))
+    {
+        automationTypes = new HashSet<ApiTypeEnum>();
+        foreach (var name in rawTypes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (Enum.TryParse<ApiTypeEnum>(name, ignoreCase: true, out var apiType))
+            {
+                automationTypes.Add(apiType);
+            }
+            else
+            {
+                Console.WriteLine($"[yellow]Ignoring unknown API type '{Markup.Escape(name)}'[/]");
+            }
+        }
+    }
+
+    var automationReverify = verifierModeEnv.Contains("reverify", StringComparison.OrdinalIgnoreCase);
+    using var automationCts = new CancellationTokenSource();
+    ConsoleCancelEventHandler automationHandler = (s, e) =>
+    {
+        e.Cancel = true;
+        automationCts.Cancel();
+        AnsiConsole.MarkupLine("\n[yellow]Stopping verifier...[/]");
+    };
+    Console.CancelKeyPress += automationHandler;
+    try
+    {
+        var verifier = new VerifierService(
+            dbContext, dbContextFactory, httpClientFactory,
+            automationTypes, automationReverify);
+        await verifier.RunAsync(automationCts.Token);
+    }
+    finally
+    {
+        Console.CancelKeyPress -= automationHandler;
+    }
+    return;
+}
 
 // Main menu loop
 var running = true;

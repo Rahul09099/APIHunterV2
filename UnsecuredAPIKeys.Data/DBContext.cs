@@ -108,7 +108,33 @@ namespace UnsecuredAPIKeys.Data
                 var password = userInfo.Length > 1 ? Uri.UnescapeDataString(userInfo[1]) : "";
                 var database = uri.AbsolutePath.TrimStart('/');
                 var port = uri.Port == -1 ? 5432 : uri.Port;
-                var connStr = $"Host={uri.Host};Port={port};Database={database};Username={username};Password={password};SSL Mode=Require;Trust Server Certificate=true;Timeout=30;Command Timeout=60;Keepalive=30;Maximum Pool Size=10;";
+
+                // Honour the URL's sslmode/ssl parameter. Dokku Postgres and local
+                // tunnels commonly use ?ssl=disable; hardcoding Require made those
+                // URLs fail even though the server was reachable.
+                var queryParams = uri.Query.TrimStart('?')
+                    .Split('&', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(p => p.Split('=', 2))
+                    .Where(p => p.Length == 2)
+                    .ToDictionary(
+                        p => p[0].ToLowerInvariant(),
+                        p => Uri.UnescapeDataString(p[1]));
+
+                var sslParam = queryParams.TryGetValue("sslmode", out var sslModeValue)
+                    ? sslModeValue
+                    : queryParams.TryGetValue("ssl", out var sslValue) ? sslValue : "require";
+
+                var sslMode = sslParam.ToLowerInvariant() switch
+                {
+                    "disable" or "false" or "0" => "Disable",
+                    "allow" => "Allow",
+                    "prefer" => "Prefer",
+                    "verify-ca" => "VerifyCA",
+                    "verify-full" => "VerifyFull",
+                    _ => "Require"
+                };
+
+                var connStr = $"Host={uri.Host};Port={port};Database={database};Username={username};Password={password};SSL Mode={sslMode};Trust Server Certificate=true;Timeout=30;Command Timeout=60;Keepalive=30;Maximum Pool Size=10;";
 
                 // If using transaction pooler (6543) or Supabase pooler, disable auto prepare and prevent DISCARD ALL on close for PgBouncer compatibility
                 if (port == 6543 || uri.Host.Contains("pooler.supabase.com"))

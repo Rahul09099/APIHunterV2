@@ -45,6 +45,18 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 {
                     var checkBody = await checkResponse.Content.ReadAsStringAsync();
                     using var doc = System.Text.Json.JsonDocument.Parse(checkBody);
+
+                    // Cohere answers HTTP 200 with {"valid": false} for a revoked key.
+                    // Treating the 2xx as success would keep every dead Cohere key
+                    // marked valid forever.
+                    if (doc.RootElement.TryGetProperty("valid", out var validProp) &&
+                        validProp.ValueKind == System.Text.Json.JsonValueKind.False)
+                    {
+                        return ValidationResult.IsUnauthorized(
+                            HttpStatusCode.Unauthorized,
+                            "Cohere rejected the key (valid=false)");
+                    }
+
                     if (doc.RootElement.TryGetProperty("organization_id", out var orgProp)) orgId = orgProp.GetString();
                     if (doc.RootElement.TryGetProperty("owner_id", out var ownerProp)) ownerId = ownerProp.GetString();
                 }

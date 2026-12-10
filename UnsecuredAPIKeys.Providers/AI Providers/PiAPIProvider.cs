@@ -115,6 +115,32 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                                     result.Balance += $" ({string.Join(", ", details)})";
                                 }
                             }
+
+                            // PiAPI has separate wallets (video points, LLM, Midjourney,
+                            // Luma, GPTs). A 200 response only proves the key exists, so
+                            // mark it no-credits when every wallet is empty. A negative
+                            // llm_remain (overdrawn account) must not count as usable.
+                            long usableCredits = 0;
+                            foreach (var field in new[]
+                                     {
+                                         "point_remain", "llm_remain", "mj_remain",
+                                         "luma_remain", "gpts_remain"
+                                     })
+                            {
+                                if (wallet.TryGetProperty(field, out var balanceProp) &&
+                                    balanceProp.ValueKind == JsonValueKind.Number &&
+                                    balanceProp.TryGetInt64(out var balanceValue) &&
+                                    balanceValue > 0)
+                                {
+                                    usableCredits += balanceValue;
+                                }
+                            }
+
+                            if (usableCredits <= 0)
+                            {
+                                result.IsQuotaExceeded = true;
+                                result.Detail = "Valid PiAPI key but all credit wallets are exhausted.";
+                            }
                         }
 
                         // Structured capture for other fields
