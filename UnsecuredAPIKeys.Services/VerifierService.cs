@@ -388,9 +388,10 @@ public class VerifierService(
         Interlocked.Increment(ref _verifiedCount);
         MetricsService.Instance.RecordVerified();
 
-        // Clear previous validation response and reset error count for a fresh start
+        // Clear the previous response but keep ErrorCount across attempts. Resetting it
+        // on every check made all "consecutive failures" rules below unreachable, so a
+        // key whose checks kept failing could never be moved out of the Valid pool.
         key.ValidationResponse = null;
-        key.ErrorCount = 0;
 
         // Build list of providers to try, starting with the assigned one
         var providersToTry = GetProvidersToTry(key);
@@ -577,7 +578,19 @@ public class VerifierService(
                         // valid, so NEVER mark it Invalid or purge its references here.
                         key.ErrorCount++;
                         key.ValidationResponse = result.Detail ?? "Validation temporarily unavailable";
-                        if (key.ErrorCount >= 3 && key.Status == ApiStatusEnum.Unverified)
+
+                        if (key.Status == ApiStatusEnum.Valid)
+                        {
+                            // "Valid" must mean "the last completed check proved this key
+                            // works." A rate limit, timeout or blocked auth attempt proves
+                            // nothing, so a previously-Valid key is demoted to Error (not
+                            // Invalid) and re-checked later. This is what kept dead keys
+                            // in the Valid pool: the probe said "could not verify" and the
+                            // status was left untouched forever.
+                            key.Status = ApiStatusEnum.Error;
+                            Console.WriteLine($"[yellow]↓ Demoted Valid→Error (unproven): {Markup.Escape(provider.ProviderName)} key #{key.Id}[/]");
+                        }
+                        else if (key.ErrorCount >= 3 && key.Status == ApiStatusEnum.Unverified)
                         {
                             key.Status = ApiStatusEnum.Error;
                         }
@@ -603,13 +616,28 @@ public class VerifierService(
             }
         }
 
-        // All providers failed - mark as invalid
+        // No provider produced proof that the key works. For a previously Valid key
+        // this is an unproven check (HTTP 400/403/404, candidate-only format, provider
+        // error), not a revocation: demote to Error and keep its data for a later
+        // re-check. New keys still become Invalid so dead candidates are reaped.
+        if (key.Status is ApiStatusEnum.Valid or ApiStatusEnum.ValidNoCredits)
+        {
+            key.Status = ApiStatusEnum.Error;
+            key.LastCheckedUTC = DateTime.UtcNow;
+            if (string.IsNullOrEmpty(key.ValidationResponse))
+            {
+                key.ValidationResponse = "Could not re-establish that the key works";
+            }
+            Console.WriteLine($"[yellow]↓ Demoted to Error (no proof): key #{key.Id}[/]");
+            return false;
+        }
+
         key.Status = ApiStatusEnum.Invalid;
         if (string.IsNullOrEmpty(key.ValidationResponse))
         {
              key.ValidationResponse = "Invalid or unauthorized";
         }
-        
+
         Interlocked.Increment(ref _invalidCount);
         MetricsService.Instance.RecordInvalid();
         
@@ -659,9 +687,14 @@ public class VerifierService(
         var assignedProvider = _providers.FirstOrDefault(p => p.ApiType == key.ApiType);
         if (assignedProvider != null)
         {
-            // Always try the assigned provider, even if we are filtering the verification run.
-            // If the key is in our queue, we should verify it properly.
+            // The assigned provider is authoritative. Do NOT fall back to other
+            // providers when it returns an error: broad scraper patterns (PiAPI's
+            // "32+ alphanumeric chars", ElevenLabs' bare 32-char pattern, Cohere's
+            // bare 40-char pattern) would otherwise "validate" a revoked key as a
+            // different provider and put it back in the Valid pool.
+            // Fallback is only useful for keys whose type is genuinely unknown.
             result.Add(assignedProvider);
+            return result;
         }
 
         // Then add other providers whose patterns match this key

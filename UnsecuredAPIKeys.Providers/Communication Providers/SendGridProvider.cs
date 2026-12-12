@@ -115,9 +115,18 @@ namespace UnsecuredAPIKeys.Providers.Communication_Providers
                 }
                 catch { /* Best effort */ }
 
-                result.Detail = hasMailSend
-                    ? "Valid SendGrid key — mail.send permission granted."
-                    : "Valid SendGrid key — authenticated (restricted permissions).";
+                if (!hasMailSend)
+                {
+                    // A key without mail.send can authenticate against /v3/scopes but
+                    // cannot send anything. Authentication alone is not proof of a
+                    // usable key, so classify it as no usable credits, never Valid.
+                    result.IsQuotaExceeded = true;
+                    result.Detail = "Valid SendGrid key but no mail.send scope — cannot send mail.";
+                }
+                else
+                {
+                    result.Detail = "Valid SendGrid key — mail.send permission granted.";
+                }
 
                 // Step 2: Optional account type lookup via GET /v3/user/account (if user.account.read scope present)
                 if (canReadAccount)

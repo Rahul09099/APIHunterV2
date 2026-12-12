@@ -116,6 +116,17 @@ namespace UnsecuredAPIKeys.Providers.Communication_Providers
                         result.Detail = $"Valid Stripe API key ({result.AccountTier}).";
                     }
 
+                    // Test-mode keys only work against Stripe's test API. They cannot
+                    // process live payments, so they must not sit in the Valid pool.
+                    bool isTestMode =
+                        apiKey.StartsWith("sk_test_", StringComparison.OrdinalIgnoreCase) ||
+                        apiKey.StartsWith("rk_test_", StringComparison.OrdinalIgnoreCase);
+                    if (isTestMode)
+                    {
+                        result.IsQuotaExceeded = true;
+                        result.Detail = $"Valid Stripe key ({result.AccountTier}) — test mode only, cannot process live payments.";
+                    }
+
                     return result;
                 }
 

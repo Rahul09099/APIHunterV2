@@ -164,7 +164,9 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 }
                 else if ((int)response.StatusCode == 429)
                 {
-                    return ValidationResult.Success(response.StatusCode, "Rate limited (key is valid)");
+                    return ValidationResult.ValidationUnavailable(
+                        response.StatusCode,
+                        "PiAPI rate limit reached (HTTP 429) — validation unavailable");
                 }
                 else
                 {
@@ -172,7 +174,10 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                     if (bodyLower.Contains("quota") || bodyLower.Contains("balance") || 
                         bodyLower.Contains("insufficient") || bodyLower.Contains("limit"))
                     {
-                        return ValidationResult.Success(response.StatusCode, $"Valid key but access issue: {TruncateResponse(responseBody)}");
+                        var quotaResult = ValidationResult.Success(response.StatusCode,
+                            $"Valid key but quota/billing issue: {TruncateResponse(responseBody)}");
+                        quotaResult.IsQuotaExceeded = true;
+                        return quotaResult;
                     }
 
                     return ValidationResult.HasHttpError(response.StatusCode,

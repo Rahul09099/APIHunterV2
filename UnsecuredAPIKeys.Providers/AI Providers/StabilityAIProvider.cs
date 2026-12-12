@@ -74,13 +74,18 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                             "Key forbidden (invalid or insufficient permissions)");
 
                     case (System.Net.HttpStatusCode)429:
-                        return ValidationResult.Success(response.StatusCode, "Rate limited (valid key)");
+                        return ValidationResult.ValidationUnavailable(
+                            response.StatusCode,
+                            "Stability AI rate limit reached (HTTP 429) — validation unavailable");
 
                     default:
                         if (bodyLower.Contains("quota") || bodyLower.Contains("billing") ||
                             bodyLower.Contains("credits") || bodyLower.Contains("insufficient"))
                         {
-                            return ValidationResult.Success(response.StatusCode, $"Valid key but access issue: {TruncateResponse(responseBody)}");
+                            var quotaResult = ValidationResult.Success(response.StatusCode,
+                                $"Valid key but quota/billing issue: {TruncateResponse(responseBody)}");
+                            quotaResult.IsQuotaExceeded = true;
+                            return quotaResult;
                         }
 
                         return ValidationResult.HasHttpError(response.StatusCode,

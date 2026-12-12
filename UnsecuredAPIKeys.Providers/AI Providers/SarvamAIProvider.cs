@@ -164,11 +164,12 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                         return invalidResult;
                     }
 
-                    // Key is authenticated but access to endpoint is restricted
-                    var restrictedResult = ValidationResult.Success(response.StatusCode, errorDetail);
+                    // An error code other than invalid_api_key_error means the key may
+                    // exist, but this call did not prove it can perform inference. Never
+                    // write it to the Valid pool; it will be re-checked later.
+                    var restrictedResult = ValidationResult.ValidationUnavailable(response.StatusCode, errorDetail);
                     restrictedResult.Metadata = new Dictionary<string, object>
                     {
-                        ["authentication_valid"] = true,
                         ["access_restricted"] = true
                     };
                     restrictedResult.RawResponse = responseBody;

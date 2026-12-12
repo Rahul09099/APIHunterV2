@@ -89,8 +89,12 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 }
                 else if ((int)response.StatusCode == 429)
                 {
-                    // 429 = rate limited but key is valid
-                    return ValidationResult.Success(response.StatusCode, "Rate limited (key is valid)");
+                    // 429 only proves that our request was throttled, not that the key
+                    // works. Returning Success here wrote rate-limited (possibly dead)
+                    // keys into the Valid pool.
+                    return ValidationResult.ValidationUnavailable(
+                        response.StatusCode,
+                        "ElevenLabs rate limit reached (HTTP 429) — validation unavailable");
                 }
                 else
                 {
