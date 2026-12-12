@@ -128,7 +128,22 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                                         packList.Add(item);
                                 }
                                 if (packList.Count > 0)
+                                {
                                     result.Metadata["resource_packages"] = packList;
+
+                                    // /account/costs returns 200 even at zero balance. If the
+                                    // account exposes resource packs and every one is empty,
+                                    // the credentials are valid but unusable.
+                                    double remainingTotal = packList.Sum(p =>
+                                        p.TryGetValue("remaining_quantity", out var remaining) &&
+                                        remaining is double value ? value : 0d);
+
+                                    if (remainingTotal <= 0)
+                                    {
+                                        result.IsQuotaExceeded = true;
+                                        result.Detail = "Valid KlingAI credentials but all resource packs are exhausted.";
+                                    }
+                                }
                             }
                         }
                     }
