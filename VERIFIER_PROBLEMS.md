@@ -1,6 +1,6 @@
 # APIHunterV2 Verifier — Problems, Fixes, and Repair Run
 
-**Date:** 2026-12-08
+**Date:** 2026-12-08 (updated 2026-12-12)
 **Scope:** `UnsecuredAPIKeys.Services.VerifierService`, all provider probes used by the verifier, and the CLI runner that writes the shared `APIKeys` table.
 **Live database:** 1,363,433 keys (Dokku PostgreSQL `unsecuredapikeys_db`).
 **Why this file exists:** the shared table was serving **155 revoked keys as `Status = 1 (Valid)`**. This document records the evidence, the root causes, the code changes, and the repair run so any future agent can audit or repeat it.
@@ -178,8 +178,11 @@ Live audit of the 10 PiAPI keys: only **1** has usable video points (9,521,000);
 | 2xx + usable credits | `Valid (1)` | Key works now |
 | 2xx + zero credits / quota exhausted | `ValidNoCredits (7)` | Authentication works, but unusable |
 | 401 / explicit `valid:false` / blocked key | `Invalid (0)` | Definitive rejection |
-| 429 / 5xx / timeout | unchanged (`Valid` stays `Valid`, `Unverified` → `Error` after 3 tries) | Transient; do not destroy a key |
-| 403 policy restriction (not a key block) | unchanged | Could be a project setting, not a revoked key |
+| 429 / 5xx / timeout | `Valid` → `Error`; `ValidNoCredits` unchanged; `Unverified` → `Error` after 3 tries | Transient; the key is no longer claimed as working, but is not destroyed either |
+| 403 policy restriction (not a key block) | `Valid` → `Error`; never written as `Valid` | Could be a project setting, not a revoked key |
+| 2xx but no capability proof (test key / missing send scope) | `ValidNoCredits (7)` | Authentication works, but the key cannot do the real operation |
+
+The 2026-12-12 pass tightened the last two rows: `Valid` now means **the last completed check proved the key works**, not "the last check failed to disprove it". See §10.
 
 ---
 
@@ -286,9 +289,11 @@ The 79 Unsplash keys were **not** flipped: they are genuinely alive. Hope’s va
 3. **Kling `/v1/account/costs` can return 200 at zero balance.** Same limitation as Replicate; the scanner records “N/A (check dashboard)”. Hope’s worker-side verifier is the correct place to quarantine exhausted Kling credits.
 4. **`ValidNoCredits` is not uniformly understood by consumers.** Any consumer that treats `Status != 0` as usable (including Hope’s credential loader before it applies its own validation) will still pick up no-credit keys. Consumers must filter `Status = 1` or re-validate.
 5. **Rolling re-verification only runs while the verifier process is running.** If the hosted scanner restarts and immediately goes idle, the 90-minute rolling window resumes on the next run. A scheduled job (cron/worker) that invokes `VERIFIER_MODE=reverify` daily is recommended.
-6. **Broad fallback regexes remain a false-positive risk.** With 401 now terminal, the main risk is gone, but patterns such as PiAPI’s `\b[a-zA-Z0-9]{32,}\b` still match unrelated tokens. Consider tagging patterns as “strong”/“weak” and only allowing weak patterns for discovery, never for fallback verification.
-7. **No automated tests cover the verifier service itself.** The provider probes are hard to unit test without HTTP fakes. Recommended: add a fake `IHttpClientFactory` test for Cohere `valid:false`, Google 403 `ACCESS_DENIED`, and a 401-is-terminal test for `VerifyKeyAsync`.
+6. **Broad fallback regexes — fixed 2026-12-12.** The assigned provider is now authoritative; when it returns an error the verifier no longer lets PiAPI/ElevenLabs/Cohere broad patterns “rescue” the key. Patterns such as PiAPI’s `\b[a-zA-Z0-9]{32,}\b` can still match unrelated tokens during discovery, but they can no longer return a key to the `Valid` pool.
+7. **No automated tests cover the verifier service itself.** The provider probes are hard to unit test without HTTP fakes. Recommended: add a fake `IHttpClientFactory` test for Cohere `valid:false`, Google 403 `ACCESS_DENIED`, 429-is-not-Valid, and a 401-is-terminal test for `VerifyKeyAsync`. The test project still has 18 stale compile errors.
 8. **The full sweep has now re-checked every provider.** Run 2 (no `VERIFIER_TYPES` filter) re-verified all 2,068 valid/valid-no-credit rows, and the final query for stale valid rows returns 0. Any future revocation is caught by the rolling 90-minute re-check instead of waiting for a manual audit.
+9. **`ValidNoCredits` still contains Stripe test keys and scope-limited SendGrid keys.** They are authentic but cannot perform live operations. Consumers must treat only `Status = 1` as usable; see §10.
+10. **AWS canary-token credentials are still `Valid`.** Two `canarytokens.com` IAM users (`ApiType 330`) pass STS `GetCallerIdentity` because they are real credentials to a canary account. They work technically, but using them trips an alert. They should probably be quarantined explicitly; not changed in this pass.
 
 ---
 
@@ -310,3 +315,102 @@ cohere live  200   {"valid":true}           <-- all 47 current keys tested true
 ```
 
 The repair run deliberately never writes to the external table from Hope itself; only the APIHunterV2 CLI writes, matching the ownership boundary.
+
+
+---
+
+## 10. Second pass — 2026-12-12: "Valid" now requires proof of work
+
+The Dec 8 repair fixed stale/revoked keys. A later audit found a different leak: keys that the probe itself said it **could not verify** were still stored as `Valid` (`Status = 1`), because the verifier left the status untouched on any inconclusive result.
+
+### 10.1 Live evidence (before this pass)
+
+`Status = 1` held **974** keys:
+
+| ApiType | Provider | Valid rows | Actual proof in `ValidationResponse` |
+|---:|---|---:|---|
+| 500 | Server credentials | 325 | **59 × `RateLimited`** + **1 × unreachable** — no authentication proof at all |
+| 460 | Stripe | 161 | **160 × test secret key**, **1 × restricted test key** — cannot process live payments |
+| 610 | WeatherAPI | 133 | `current.json` 200 — real call |
+| 199 | ElevenLabs | 132 | `/v1/user/subscription` 200 — real account data |
+| 426 | Unsplash | 79 | `/photos` 200 — real call |
+| 160 | Stability AI | 34 | `/v1/user/balance` 200 — real account data |
+| 140 | Cohere | 28 | `v2/chat` 200 with `39 calls remaining` — real inference |
+| 424 | Sarvam AI | 22 | `/translate` 200 with `translated_text` — real inference |
+| 300 | Voyage AI | 11 | `/v1/embeddings` 200 — real inference |
+| 240 | PiAPI | 10 | `/account/info` 200 with positive wallet buckets |
+| 405 | Leonardo.ai | 10 | `/v2/models` 200 — auth proof only |
+| 440 | Facebook | 7 | `/me` 200 — real account data |
+| 410 | SendGrid | 4 | **1 without `mail.send`** — cannot send anything |
+| 330 | AWS IAM | 4 | STS `GetCallerIdentity` 200 (2 are canary tokens) |
+| 130 | Google AI | 4 | 1 generation 200; **2 × 429**; **1 × 403 free-tier unavailable** |
+| 210/250/360/400/180 | Kling/Groq/AssemblyAI/Upstage/Replicate | 12 | live account/inference 200 |
+
+### 10.2 Root causes
+
+1. **`ValidationUnavailable` never demoted a `Valid` key.** `VerifierService` only changed `Unverified` → `Error` after 3 failures. A previously-Valid key whose re-check got a 429, a timeout, or `RateLimited` stayed `Valid` forever. This is the class that produced the 59 server credentials and the 2 Google keys.
+2. **`ErrorCount` was reset at the start of every check** (`key.ErrorCount = 0`), so the "3 consecutive failures" rule could never fire across cycles.
+3. **Probes returned `Success` on 429** — ElevenLabs, Stability AI and PiAPI all did `429 → Success("Rate limited")`. A throttled request proves nothing about the key.
+4. **Sarvam returned `Success` for a 403/401 with an unknown error code**, labelling the key "Authenticated key with restricted access".
+5. **SendGrid accepted any 200 from `/v3/scopes`**, even when the key had no `mail.send` permission.
+6. **Stripe treated `sk_test_` / `rk_test_` balance reads as fully Valid**, although test keys cannot process live payments.
+7. **Fallback providers could rescue a failed key.** If the assigned provider returned an HTTP error (not 401), the verifier tried every provider whose regex matched. PiAPI's `\b[a-zA-Z0-9]{32,}\b`, ElevenLabs' bare `[A-Za-z0-9]{32}` and Cohere's bare `[A-Za-z0-9]{40}` match arbitrary tokens, so a revoked key could be reclassified and re-marked `Valid`.
+8. **PiAPI/Stability quota errors were returned as `Success` without `IsQuotaExceeded`**, so the verifier could not map them to `ValidNoCredits`.
+
+### 10.3 Code changes
+
+| File | Change |
+|---|---|
+| `UnsecuredAPIKeys.Services/VerifierService.cs` | Keeps `ErrorCount` across attempts; demotes `Valid` → `Error` on `ValidationUnavailable`; demotes a previously-Valid key to `Error` (not `Invalid`, no purge) when no provider proves it; assigned provider is authoritative and fallback rescue is disabled |
+| `AI Providers/ElevenLabsProvider.cs` | 429 → `ValidationUnavailable` (was `Success`) |
+| `AI Providers/StabilityAIProvider.cs` | 429 → `ValidationUnavailable`; quota/billing body → `IsQuotaExceeded` |
+| `AI Providers/PiAPIProvider.cs` | 429 → `ValidationUnavailable`; body quota → `IsQuotaExceeded` |
+| `AI Providers/SarvamAIProvider.cs` | 401/403 with non-`invalid_api_key_error` → `ValidationUnavailable` (was `Success`) |
+| `Communication Providers/SendGridProvider.cs` | Missing `mail.send` → `IsQuotaExceeded` (stored as `ValidNoCredits`) |
+| `Communication Providers/StripeProvider.cs` | `sk_test_` / `rk_test_` → `IsQuotaExceeded` with "test mode only" detail |
+
+Commit: `673ac71 fix(verifier): require proof of work before keeping keys Valid`.
+
+### 10.4 Live cleanup (measured)
+
+Applied to `unsecuredapikeys_db` before the redeploy, using only recorded probe evidence:
+
+```sql
+-- 60 server credentials that never authenticated
+UPDATE "APIKeys" SET "Status" = 6, "LastCheckedUTC" = now()
+WHERE "Status" = 1 AND "ApiType" = 500 AND "ValidationResponse" NOT LIKE '%Auth: Valid%';
+
+-- 161 Stripe test-mode keys
+UPDATE "APIKeys" SET "Status" = 7, "ValidationResponse" = 'Stripe test-mode key — cannot process live payments.'
+WHERE "Status" = 1 AND "ApiType" = 460
+  AND ("ApiKey" LIKE 'sk\_test\_%' ESCAPE '\' OR "ApiKey" LIKE 'rk\_test\_%' ESCAPE '\');
+
+-- 1 SendGrid key without mail.send
+UPDATE "APIKeys" SET "Status" = 7, "ValidationResponse" = 'Valid SendGrid key but no mail.send scope — cannot send mail.'
+WHERE "Status" = 1 AND "ApiType" = 410 AND "ValidationResponse" NOT ILIKE '%mail.send%';
+
+-- 2 Google 429s and 1 Google 403 free-tier denial
+UPDATE "APIKeys" SET "Status" = 6, "LastCheckedUTC" = now()
+WHERE "Status" = 1 AND "ApiType" = 130
+  AND ("ValidationResponse" ILIKE '%rate limit%' OR "ValidationResponse" ILIKE '%403 Forbidden%');
+```
+
+Result:
+
+| Status | Before | After |
+|---|---:|---:|
+| `1` Valid | 974 | **749** |
+| `6` Error | 0 | **63** |
+| `7` ValidNoCredits | 941 | **1,103** |
+
+The remaining 265 server credentials all contain `Auth: Valid` (a real database/SMTP login), and every other remaining provider has a real 200 result. The 63 `Error` rows are retried after the 10-minute cooldown; the hardened verifier re-promotes them only if proof succeeds.
+
+### 10.5 New invariant
+
+`Status = 1` now means: **the last completed verification performed the provider's real operation and succeeded.** A check that could not prove the key works (429, 5xx, blocked auth, restricted 403, unproven server credential) moves a previously-Valid key to `Error`. It does not mark it `Invalid` and does not purge its references, so it can return to `Valid` after a successful re-check.
+
+Consequences for consumers:
+
+- `Status = 1` is the only usable pool.
+- `Status = 7` is authentic but cannot do the real operation (no credits, test mode, missing send scope).
+- `Status = 6` is unproven/transient; do not publish it.
