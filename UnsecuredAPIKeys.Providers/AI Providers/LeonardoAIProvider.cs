@@ -122,22 +122,22 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 // 403 — key may be valid but access is restricted (plan or permission issue)
                 if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
                 {
-                    return ValidationResult.HasHttpError(response.StatusCode,
-                        "Leonardo.ai API key forbidden (403) — permission or plan restriction; key may be valid");
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "Leonardo.ai API key forbidden (403) — permission or plan restriction; key validity could not be determined");
                 }
 
                 // 429 — rate limited; validation inconclusive
                 if ((int)response.StatusCode == 429)
                 {
-                    return ValidationResult.HasHttpError(response.StatusCode,
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
                         "Leonardo.ai validation unavailable — request rate limited (429)");
                 }
 
                 // 5xx — provider unavailable
                 if ((int)response.StatusCode >= 500)
                 {
-                    return ValidationResult.HasHttpError(response.StatusCode,
-                        $"Leonardo.ai service error ({response.StatusCode}) — validation unavailable");
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        $"Leonardo.ai service error ({(int)response.StatusCode}) — validation unavailable");
                 }
 
                 return ValidationResult.HasHttpError(response.StatusCode,

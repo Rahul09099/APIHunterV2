@@ -58,8 +58,11 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 {
                     result = accountResponse.StatusCode switch
                     {
-                        HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden =>
+                        HttpStatusCode.Unauthorized =>
                             ValidationResult.IsUnauthorized(accountResponse.StatusCode, "Invalid Fireworks AI API key"),
+                        HttpStatusCode.Forbidden =>
+                            ValidationResult.ValidationUnavailable(accountResponse.StatusCode,
+                                "Fireworks AI returned 403 Forbidden — permission restriction, key validity could not be determined"),
                         (HttpStatusCode)429 =>
                             new ValidationResult
                             {
@@ -67,6 +70,9 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                                 HttpStatusCode = accountResponse.StatusCode,
                                 Detail = "Fireworks AI rate limit exceeded (HTTP 429)"
                             },
+                        _ when (int)accountResponse.StatusCode >= 500 =>
+                            ValidationResult.ValidationUnavailable(accountResponse.StatusCode,
+                                $"Fireworks AI service error ({(int)accountResponse.StatusCode}) — validation unavailable"),
                         _ => ValidationResult.HasHttpError(accountResponse.StatusCode,
                             $"Account check failed with HTTP {accountResponse.StatusCode}. Body: {TruncateResponse(accountBody)}")
                     };

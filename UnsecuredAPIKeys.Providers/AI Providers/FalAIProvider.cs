@@ -53,8 +53,11 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 {
                     result = response.StatusCode switch
                     {
-                        HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden =>
+                        HttpStatusCode.Unauthorized =>
                             ValidationResult.IsUnauthorized(response.StatusCode, "Invalid Fal.ai API key"),
+                        HttpStatusCode.Forbidden =>
+                            ValidationResult.ValidationUnavailable(response.StatusCode,
+                                "Fal.ai returned 403 Forbidden — permission restriction, key validity could not be determined"),
                         (HttpStatusCode)429 =>
                             new ValidationResult
                             {
@@ -62,6 +65,9 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                                 HttpStatusCode = response.StatusCode,
                                 Detail = "Fal.ai rate limit exceeded (HTTP 429)"
                             },
+                        _ when (int)response.StatusCode >= 500 =>
+                            ValidationResult.ValidationUnavailable(response.StatusCode,
+                                $"Fal.ai service error ({(int)response.StatusCode}) — validation unavailable"),
                         _ => ValidationResult.HasHttpError(response.StatusCode,
                             $"Unexpected status {response.StatusCode}. Body: {TruncateResponse(responseBody)}")
                     };
@@ -123,10 +129,20 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                             if (balance.TryGetDouble(out var amountVal))
                             {
                                 result.Balance = $"{amountVal:N2} {currency} credits";
+                                if (amountVal <= 0)
+                                {
+                                    result.IsQuotaExceeded = true;
+                                    result.Detail = "Valid Fal.ai key but the account has no credits.";
+                                }
                             }
                             else if (double.TryParse(balance.ToString(), out var parsedVal))
                             {
                                 result.Balance = $"{parsedVal:N2} {currency} credits";
+                                if (parsedVal <= 0)
+                                {
+                                    result.IsQuotaExceeded = true;
+                                    result.Detail = "Valid Fal.ai key but the account has no credits.";
+                                }
                             }
                         }
                     }

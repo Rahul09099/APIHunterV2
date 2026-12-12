@@ -128,7 +128,13 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 }
                 else if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
                 {
-                    result = ValidationResult.IsUnauthorized(response.StatusCode, "AssemblyAI key access forbidden");
+                    result = ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "AssemblyAI returned 403 Forbidden — permission restriction, key validity could not be determined");
+                }
+                else if ((int)response.StatusCode >= 500)
+                {
+                    result = ValidationResult.ValidationUnavailable(response.StatusCode,
+                        $"AssemblyAI service error ({(int)response.StatusCode}) — validation unavailable");
                 }
                 else
                 {

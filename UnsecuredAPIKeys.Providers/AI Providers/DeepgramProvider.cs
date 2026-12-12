@@ -60,8 +60,11 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 {
                     ValidationResult unauthOrErrResult = projectsResponse.StatusCode switch
                     {
-                        HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden =>
+                        HttpStatusCode.Unauthorized =>
                             ValidationResult.IsUnauthorized(projectsResponse.StatusCode, "Invalid Deepgram API key"),
+                        HttpStatusCode.Forbidden =>
+                            ValidationResult.ValidationUnavailable(projectsResponse.StatusCode,
+                                "Deepgram returned 403 Forbidden — permission restriction, key validity could not be determined"),
                         (HttpStatusCode)429 =>
                             new ValidationResult
                             {
@@ -69,6 +72,9 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                                 HttpStatusCode = projectsResponse.StatusCode,
                                 Detail = "Deepgram rate limit exceeded (HTTP 429)"
                             },
+                        _ when (int)projectsResponse.StatusCode >= 500 =>
+                            ValidationResult.ValidationUnavailable(projectsResponse.StatusCode,
+                                $"Deepgram service error ({(int)projectsResponse.StatusCode}) — validation unavailable"),
                         _ => ValidationResult.HasHttpError(projectsResponse.StatusCode,
                             $"Unexpected status {projectsResponse.StatusCode}. Body: {TruncateResponse(projectsBody)}")
                     };

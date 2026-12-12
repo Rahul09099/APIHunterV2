@@ -202,9 +202,8 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
             if (discoveredModels == null || discoveredModels.Count == 0)
             {
-                result.Metadata["inference_tested"] = false;
-                result.Detail ??= "Valid OpenRouter key — authenticated (no models returned for inference test).";
-                return result;
+                return ValidationResult.ValidationUnavailable(authResponse.StatusCode,
+                    "OpenRouter key authenticated, but /api/v1/models returned no models to test inference with");
             }
 
             var preferredOrder = new[]
@@ -269,21 +268,32 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 }
                 else if (chatResponse.StatusCode == HttpStatusCode.TooManyRequests)
                 {
-                    result.Metadata["inference_working"] = false;
-                    result.Detail = $"Valid OpenRouter key — inference rate limited (429) on model {modelToUse}.";
+                    result = ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                        $"OpenRouter inference rate limited (429) on model {modelToUse} — validation unavailable");
                 }
                 else
                 {
-                    // Note: Auth already succeeded at Step 1, so 401/403 here is an operation/model rejection, NOT an invalid key!
-                    result.Metadata["inference_working"] = false;
-                    result.Detail = $"Valid OpenRouter key — authenticated, but inference request returned {chatResponse.StatusCode}.";
+                    result = ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                        $"OpenRouter key authenticated, but inference returned {(int)chatResponse.StatusCode}");
+                }
+
+                if (result.Status == ValidationAttemptStatus.ValidationUnavailable)
+                {
+                    result.RawResponse = chatBody;
+                    result.Metadata = new Dictionary<string, object>
+                    {
+                        ["authentication_valid"] = true,
+                        ["inference_tested"] = true,
+                        ["inference_working"] = false,
+                        ["tested_model"] = modelToUse
+                    };
                 }
             }
             catch (Exception ex)
             {
                 _logger?.LogWarning("OpenRouter chat completion test failed with exception: {Message}", ex.Message);
-                result.Metadata["inference_tested"] = false;
-                result.Metadata["inference_working"] = false;
+                return ValidationResult.ValidationUnavailable(HttpStatusCode.ServiceUnavailable,
+                    $"OpenRouter inference test could not complete: {ex.Message}");
             }
 
             return result;

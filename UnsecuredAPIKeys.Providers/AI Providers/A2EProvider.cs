@@ -118,9 +118,15 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                     }
                 }
 
-                if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
                 {
                     return ValidationResult.IsUnauthorized(response.StatusCode, "Invalid or expired A2E AI key");
+                }
+
+                if (response.StatusCode == HttpStatusCode.Forbidden)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "A2E AI returned 403 Forbidden — permission restriction, key validity could not be determined");
                 }
 
                 if (response.StatusCode == HttpStatusCode.TooManyRequests)

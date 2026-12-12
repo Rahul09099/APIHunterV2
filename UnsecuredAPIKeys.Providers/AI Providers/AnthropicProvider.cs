@@ -21,7 +21,7 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
     public class AnthropicProvider : BaseApiKeyProvider
     {
         private const string API_ENDPOINT = "https://api.anthropic.com/v1/messages";
-        private const string ANTHROPIC_VERSION = "2026-10-21";
+        private const string ANTHROPIC_VERSION = "2023-06-01";
         private const string DEFAULT_MODEL = "claude-haiku-5-5";
 
         public override string ProviderName => "Anthropic";
@@ -38,14 +38,195 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
         protected override async Task<ValidationResult> ValidateKeyWithHttpClientAsync(string apiKey, HttpClient httpClient)
         {
-            using var request = CreateValidationRequest(apiKey);
-            var response = await httpClient.SendAsync(request);
-            var responseBody = await response.Content.ReadAsStringAsync();
+            try
+            {
+                // Step 1: official model listing endpoint authenticates the key and
+                // discovers a model this account can actually call.
+                using var modelsRequest = new HttpRequestMessage(HttpMethod.Get,
+                    "https://api.anthropic.com/v1/models?limit=20");
+                modelsRequest.Headers.Add("x-api-key", apiKey);
+                modelsRequest.Headers.Add("anthropic-version", ANTHROPIC_VERSION);
+                modelsRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
-            _logger?.LogDebug("Anthropic API response: Status={StatusCode}, Body={Body}",
-                response.StatusCode, responseBody.Length > 200 ? responseBody.Substring(0, 200) + "..." : responseBody);
+                var modelsResponse = await httpClient.SendAsync(modelsRequest);
+                var modelsBody = await modelsResponse.Content.ReadAsStringAsync();
 
-            return InterpretResponse(response.StatusCode, responseBody);
+                _logger?.LogDebug("Anthropic models response: Status={StatusCode}, Body={Body}",
+                    modelsResponse.StatusCode, TruncateResponse(modelsBody));
+
+                if (modelsResponse.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    return ValidationResult.IsUnauthorized(modelsResponse.StatusCode,
+                        "Invalid or expired Anthropic API key");
+                }
+
+                if (modelsResponse.StatusCode == HttpStatusCode.Forbidden)
+                {
+                    return ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                        "Anthropic API key forbidden (403) — permission or organization restriction");
+                }
+
+                if ((int)modelsResponse.StatusCode == 429)
+                {
+                    return ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                        "Anthropic models endpoint rate limited (429) — validation unavailable");
+                }
+
+                if ((int)modelsResponse.StatusCode >= 500)
+                {
+                    return ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                        $"Anthropic service error ({(int)modelsResponse.StatusCode}) — validation unavailable");
+                }
+
+                if (!IsSuccessStatusCode(modelsResponse.StatusCode))
+                {
+                    return ValidationResult.HasHttpError(modelsResponse.StatusCode,
+                        $"Anthropic model listing failed: {TruncateResponse(modelsBody)}");
+                }
+
+                var candidateModels = ParseAnthropicModelIds(modelsBody);
+                if (candidateModels.Count == 0)
+                {
+                    candidateModels.Add(DEFAULT_MODEL);
+                }
+
+                // Step 2: real 1-token inference. Try a few discovered models so a
+                // retired model does not make a working key look unproven.
+                ValidationResult? lastFailure = null;
+                foreach (var model in candidateModels.Take(3))
+                {
+                    using var chatRequest = new HttpRequestMessage(HttpMethod.Post, API_ENDPOINT);
+                    chatRequest.Headers.Add("x-api-key", apiKey);
+                    chatRequest.Headers.Add("anthropic-version", ANTHROPIC_VERSION);
+                    chatRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                    chatRequest.Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        model,
+                        max_tokens = 1,
+                        messages = new[] { new { role = "user", content = "Hi" } }
+                    }), Encoding.UTF8, "application/json");
+
+                    var chatResponse = await httpClient.SendAsync(chatRequest);
+                    var chatBody = await chatResponse.Content.ReadAsStringAsync();
+                    var bodyLower = chatBody.ToLowerInvariant();
+
+                    if (IsSuccessStatusCode(chatResponse.StatusCode))
+                    {
+                        var ok = ValidationResult.Success(chatResponse.StatusCode,
+                            $"Valid Anthropic key — live inference successful with model '{model}'.");
+                        ok.Metadata = new Dictionary<string, object>
+                        {
+                            ["authentication_valid"] = true,
+                            ["inference_tested"] = true,
+                            ["inference_working"] = true,
+                            ["tested_model"] = model
+                        };
+                        ok.RawResponse = chatBody;
+                        return ok;
+                    }
+
+                    if (chatResponse.StatusCode == HttpStatusCode.Unauthorized)
+                    {
+                        // /models already returned 200; a 401 here is a scoped-key
+                        // anomaly, not proof of an invalid key.
+                        return ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                            "Anthropic key authenticated via /v1/models, but inference returned 401 — possible scoped-key restriction");
+                    }
+
+                    if (chatResponse.StatusCode == HttpStatusCode.Forbidden)
+                    {
+                        return ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                            "Anthropic key authenticated via /v1/models, but inference was forbidden (403)");
+                    }
+
+                    if ((int)chatResponse.StatusCode == 429)
+                    {
+                        return ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                            "Anthropic inference rate limited (429) — validation unavailable");
+                    }
+
+                    if ((int)chatResponse.StatusCode >= 500)
+                    {
+                        return ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                            $"Anthropic inference service error ({(int)chatResponse.StatusCode})");
+                    }
+
+                    if (chatResponse.StatusCode == HttpStatusCode.PaymentRequired ||
+                        bodyLower.Contains("credit balance") ||
+                        bodyLower.Contains("credit_balance") ||
+                        ContainsAny(bodyLower, QuotaIndicators))
+                    {
+                        var quota = ValidationResult.Success(chatResponse.StatusCode,
+                            "Valid Anthropic key — credit balance or quota exhausted");
+                        quota.IsQuotaExceeded = true;
+                        quota.Metadata = new Dictionary<string, object>
+                        {
+                            ["authentication_valid"] = true,
+                            ["inference_tested"] = true,
+                            ["inference_working"] = false,
+                            ["tested_model"] = model
+                        };
+                        quota.RawResponse = chatBody;
+                        return quota;
+                    }
+
+                    if (chatResponse.StatusCode == HttpStatusCode.BadRequest ||
+                        chatResponse.StatusCode == HttpStatusCode.NotFound)
+                    {
+                        // Model-specific failure (retired/unknown model). Keep the
+                        // recorded failure and try the next discovered model.
+                        lastFailure = ValidationResult.HasHttpError(chatResponse.StatusCode,
+                            $"Anthropic inference rejected for model '{model}': {TruncateResponse(chatBody)}");
+                        lastFailure.RawResponse = chatBody;
+                        continue;
+                    }
+
+                    lastFailure = ValidationResult.HasHttpError(chatResponse.StatusCode,
+                        $"Anthropic inference failed: {TruncateResponse(chatBody)}");
+                    lastFailure.RawResponse = chatBody;
+                    break;
+                }
+
+                return lastFailure ?? ValidationResult.ValidationUnavailable(HttpStatusCode.ServiceUnavailable,
+                    "Anthropic key authenticated, but no inference model could be tested");
+            }
+            catch (Exception ex)
+            {
+                return ValidationResult.HasNetworkError(ex.Message);
+            }
+        }
+
+        private static List<string> ParseAnthropicModelIds(string json)
+        {
+            var ids = new List<string>();
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (!doc.RootElement.TryGetProperty("data", out var data) ||
+                    data.ValueKind != JsonValueKind.Array)
+                {
+                    return ids;
+                }
+
+                foreach (var item in data.EnumerateArray())
+                {
+                    if (item.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String)
+                    {
+                        var id = idProp.GetString();
+                        if (!string.IsNullOrWhiteSpace(id) &&
+                            id.StartsWith("claude", StringComparison.OrdinalIgnoreCase))
+                        {
+                            ids.Add(id);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to DEFAULT_MODEL when the body cannot be parsed.
+            }
+
+            return ids;
         }
 
         private HttpRequestMessage CreateValidationRequest(string apiKey)

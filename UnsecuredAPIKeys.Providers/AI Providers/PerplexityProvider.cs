@@ -131,11 +131,10 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
             if (string.IsNullOrEmpty(modelToUse))
             {
-                // If no recognized chat model is in the catalog, do not send a random doomed request.
-                // Report authentication confirmed cleanly without active inference test.
-                result.Metadata["inference_tested"] = false;
-                result.Detail = "Valid Perplexity key — authenticated (no suitable chat model available for inference test)";
-                return result;
+                // No recognized chat model in the catalog: authentication alone is not
+                // proof that the key can perform inference.
+                return ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                    "Perplexity key authenticated, but no chat-capable model is available for an inference test");
             }
 
             // Step 2: Minimal active inference test (POST /chat/completions)
@@ -202,21 +201,32 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 }
                 else if (response.StatusCode == HttpStatusCode.TooManyRequests)
                 {
-                    result.Metadata["inference_working"] = false;
-                    result.Detail = $"Valid Perplexity key — inference rate limited (429) on model '{modelToUse}'.";
+                    result = ValidationResult.ValidationUnavailable(response.StatusCode,
+                        $"Perplexity inference rate limited (429) on model '{modelToUse}' — validation unavailable");
                 }
                 else
                 {
-                    // Note: Auth succeeded at Step 1, so 401/403 at step 2 indicates operation/model permission restriction.
-                    result.Metadata["inference_working"] = false;
-                    result.Detail = $"Valid Perplexity key — authenticated, but inference request returned status {response.StatusCode}.";
+                    result = ValidationResult.ValidationUnavailable(response.StatusCode,
+                        $"Perplexity key authenticated via /v1/models, but inference returned HTTP {(int)response.StatusCode}");
+                }
+
+                if (result.Status == ValidationAttemptStatus.ValidationUnavailable)
+                {
+                    result.RawResponse = body;
+                    result.Metadata = new Dictionary<string, object>
+                    {
+                        ["authentication_valid"] = true,
+                        ["inference_tested"] = true,
+                        ["inference_working"] = false,
+                        ["tested_model"] = modelToUse
+                    };
                 }
             }
             catch (Exception ex)
             {
                 _logger?.LogWarning("Perplexity chat completion test failed with exception: {Message}", ex.Message);
-                result.Metadata["inference_tested"] = false;
-                result.Metadata["inference_working"] = false;
+                return ValidationResult.ValidationUnavailable(HttpStatusCode.ServiceUnavailable,
+                    $"Perplexity inference test could not complete: {ex.Message}");
             }
 
             return result;

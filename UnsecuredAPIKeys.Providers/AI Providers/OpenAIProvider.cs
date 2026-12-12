@@ -74,17 +74,10 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
             var discoveredModels = ParseOpenAIModels(modelsBody);
             if (discoveredModels == null || !discoveredModels.Any())
             {
-                // Authenticated but catalog empty or unparseable — still a valid key
-                var noModels = ValidationResult.Success(modelsResponse.StatusCode,
-                    "Valid OpenAI credential — no models returned in catalog");
-                noModels.Metadata = new Dictionary<string, object>
-                {
-                    ["authentication_valid"] = true,
-                    ["inference_tested"] = false,
-                    ["models_parsed"] = discoveredModels != null
-                };
-                noModels.RawResponse = modelsBody;
-                return noModels;
+                // Authenticated but no models were returned. Nothing proves the key
+                // can perform an operation, so keep it out of the Valid pool.
+                return ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                    "OpenAI key authenticated, but /v1/models returned no usable models");
             }
 
             // Step 2: Minimal inference test — confirms the key can call chat completions.
@@ -115,20 +108,10 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
             if (modelToUse == null)
             {
-                // No known chat model found. Rather than blindly testing an arbitrary model and
-                // producing a misleading failure, report authentication as confirmed.
-                var authOnly = ValidationResult.Success(modelsResponse.StatusCode,
-                    "Valid OpenAI credential — authenticated, but no known chat-capable model is available for inference test");
-                authOnly.AvailableModels = discoveredModels;
-                authOnly.Metadata = new Dictionary<string, object>
-                {
-                    ["authentication_valid"] = true,
-                    ["inference_tested"] = false,
-                    ["models_parsed"] = true,
-                    ["model_count"] = discoveredModels.Count
-                };
-                authOnly.RawResponse = modelsBody;
-                return authOnly;
+                // No known chat model found. Authentication alone is not proof that
+                // the key can perform a usable operation.
+                return ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                    "OpenAI key authenticated, but no known chat-capable model is available for an inference test");
             }
 
             using var chatRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/chat/completions");

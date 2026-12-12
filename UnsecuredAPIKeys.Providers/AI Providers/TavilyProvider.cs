@@ -153,11 +153,22 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
                 // 401 Unauthorized / Invalid key errors
                 if (response.StatusCode == HttpStatusCode.Unauthorized ||
-                    response.StatusCode == HttpStatusCode.Forbidden ||
                     contentLower.Contains("invalid") ||
                     contentLower.Contains("unauthorized"))
                 {
                     return ValidationResult.IsUnauthorized(response.StatusCode, "Invalid Tavily API key.");
+                }
+
+                if (response.StatusCode == HttpStatusCode.Forbidden)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "Tavily returned 403 Forbidden — permission restriction, key validity could not be determined");
+                }
+
+                if ((int)response.StatusCode >= 500)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        $"Tavily service error ({(int)response.StatusCode}) — validation unavailable");
                 }
 
                 return ValidationResult.HasHttpError(response.StatusCode, $"API Error: {TruncateResponse(content)}");

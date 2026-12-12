@@ -82,9 +82,14 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
                     return result;
                 }
-                else if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+                else if (response.StatusCode == HttpStatusCode.Unauthorized)
                 {
                     return ValidationResult.IsUnauthorized(response.StatusCode);
+                }
+                else if (response.StatusCode == HttpStatusCode.Forbidden)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "Pollo AI returned 403 Forbidden — permission restriction, key validity could not be determined");
                 }
                 else if (response.StatusCode == HttpStatusCode.NotFound)
                 {
@@ -93,7 +98,9 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 }
                  else if ((int)response.StatusCode == 429)
                 {
-                    return ValidationResult.Success(response.StatusCode, "Rate limited (key is valid)");
+                    // A throttle does not prove the key can run an operation.
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "Pollo AI rate limited (429) — validation unavailable");
                 }
                 else
                 {

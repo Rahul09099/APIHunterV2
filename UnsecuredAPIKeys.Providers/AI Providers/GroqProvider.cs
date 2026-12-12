@@ -102,9 +102,9 @@
 
                     if (string.IsNullOrEmpty(modelToUse))
                     {
-                        var resultAuthOnly = ValidationResult.Success(
-                            modelsResponse.StatusCode, 
-                            "Valid Groq key — models endpoint authenticated, but no compatible validation model is available.");
+                        var resultAuthOnly = ValidationResult.ValidationUnavailable(
+                            modelsResponse.StatusCode,
+                            "Groq key authenticated, but no compatible validation model is available for an inference test.");
                         resultAuthOnly.AvailableModels = models;
                         resultAuthOnly.Metadata = new Dictionary<string, object>
                         {
@@ -168,10 +168,13 @@
 
                     if (chatResponse.StatusCode == HttpStatusCode.Forbidden)
                     {
-                        // 403 during chat inference is model/organization access restriction, NOT invalid key
-                        result = ValidationResult.Success(chatResponse.StatusCode, "Valid Groq key (chat access restricted)");
+                        // 403 during chat inference is an access restriction. The key
+                        // authenticated against /models, but it did NOT prove it can run
+                        // inference, so it must not be written as Valid.
+                        result = ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                            "Groq key authenticated via /models, but chat inference was forbidden (403) — access restricted");
                         result.AvailableModels = models;
-                        result.Detail = "Key is valid but chat endpoint returned 403 Forbidden — model or access restriction.";
+                        result.Detail = "Key authenticated but chat endpoint returned 403 Forbidden — model or access restriction.";
                         result.Metadata = new Dictionary<string, object>
                         {
                             ["authentication_valid"] = true,
@@ -207,11 +210,13 @@
                         string? resetRequests = GetHeaderValue(chatResponse, "x-ratelimit-reset-requests");
                         bool isQuotaExceeded = bodyLower.Contains("quota exceeded") || bodyLower.Contains("quota_exceeded") || bodyLower.Contains("insufficient quota");
                         
-                        string detailMsg = isQuotaExceeded 
-                            ? "Valid Groq key; account quota exhausted" 
-                            : $"Valid Groq key; rate limited (Retry-After: {retryAfter ?? resetRequests ?? "N/A"})";
-
-                        result = ValidationResult.Success(chatResponse.StatusCode, detailMsg);
+                        // Only an explicit quota exhaustion is proof that the key is
+                        // authenticated but out of credits. A plain 429 proves nothing
+                        // about the key's ability to run inference.
+                        result = isQuotaExceeded
+                            ? ValidationResult.Success(chatResponse.StatusCode, "Valid Groq key; account quota exhausted")
+                            : ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                                $"Groq inference rate limited (Retry-After: {retryAfter ?? resetRequests ?? "N/A"}) — validation unavailable");
                         result.IsQuotaExceeded = isQuotaExceeded;
                         result.AvailableModels = models;
 
@@ -258,12 +263,13 @@
                         return result;
                     }
 
-                    // /models returned 200, so the key is authenticated. A non-quota chat
-                    // failure (e.g. 400 for a model that is not enabled on this account,
-                    // or 404 for a retired model) must not mark the key invalid.
-                    result = ValidationResult.Success(
+                    // /models returned 200, so the key is authenticated, but a non-quota
+                    // chat failure (e.g. 400 for a model that is not enabled on this
+                    // account, or 404 for a retired model) is not proof it can run
+                    // inference. Do not write it to the Valid pool.
+                    result = ValidationResult.ValidationUnavailable(
                         chatResponse.StatusCode,
-                        $"Valid Groq key — authenticated via /models, but inference returned HTTP {(int)chatResponse.StatusCode}: {TruncateResponse(chatBody)}");
+                        $"Groq key authenticated via /models, but inference returned HTTP {(int)chatResponse.StatusCode}: {TruncateResponse(chatBody)}");
                     result.AvailableModels = models;
                     result.Metadata = new Dictionary<string, object>
                     {

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using UnsecuredAPIKeys.Data.Common;
@@ -99,7 +100,7 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                         $"Unexpected status from Mistral models endpoint: {TruncateResponse(modelsBody)}");
                 }
 
-                // 200 — valid key; parse available models
+                // 200 — authenticated. Now prove the key can actually run inference.
                 var models = ParseModels(modelsBody);
 
                 var result = ValidationResult.Success(modelsResponse.StatusCode, "Valid Mistral AI key");
@@ -111,7 +112,93 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                     ["model_count"] = models?.Count ?? 0
                 };
                 result.RawResponse = modelsBody;
-                return result;
+
+                if (models == null || models.Count == 0)
+                {
+                    return ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                        "Mistral key authenticated, but /v1/models returned no models to test inference with");
+                }
+
+                var preferredModels = new[]
+                {
+                    "mistral-small-latest",
+                    "ministral-8b-latest",
+                    "mistral-large-latest",
+                    "open-mistral-nemo",
+                    "mistral-small-2506"
+                };
+                var modelToUse = models
+                    .Select(m => m.ModelId)
+                    .FirstOrDefault(id => preferredModels.Contains(id, StringComparer.OrdinalIgnoreCase))
+                    ?? models.Select(m => m.ModelId)
+                        .FirstOrDefault(id => !id.Contains("embed", StringComparison.OrdinalIgnoreCase)
+                                           && !id.Contains("moderation", StringComparison.OrdinalIgnoreCase));
+
+                if (string.IsNullOrWhiteSpace(modelToUse))
+                {
+                    return ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                        "Mistral key authenticated, but no chat-capable model is available");
+                }
+
+                using var chatRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.mistral.ai/v1/chat/completions");
+                chatRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                chatRequest.Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    model = modelToUse,
+                    messages = new[] { new { role = "user", content = "Hi" } },
+                    max_tokens = 1
+                }), Encoding.UTF8, "application/json");
+
+                var chatResponse = await httpClient.SendAsync(chatRequest);
+                var chatBody = await chatResponse.Content.ReadAsStringAsync();
+                var bodyLower = chatBody.ToLowerInvariant();
+
+                if (IsSuccessStatusCode(chatResponse.StatusCode))
+                {
+                    var ok = ValidationResult.Success(chatResponse.StatusCode,
+                        $"Valid Mistral AI key — live inference successful with model '{modelToUse}'.");
+                    ok.AvailableModels = models;
+                    ok.Metadata = new Dictionary<string, object>
+                    {
+                        ["authentication_valid"] = true,
+                        ["inference_tested"] = true,
+                        ["inference_working"] = true,
+                        ["tested_model"] = modelToUse
+                    };
+                    ok.RawResponse = chatBody;
+                    return ok;
+                }
+
+                if (chatResponse.StatusCode == HttpStatusCode.PaymentRequired ||
+                    ContainsAny(bodyLower, QuotaIndicators))
+                {
+                    var quota = ValidationResult.Success(chatResponse.StatusCode,
+                        "Valid Mistral AI key — inference quota or billing limit reached.");
+                    quota.IsQuotaExceeded = true;
+                    quota.AvailableModels = models;
+                    quota.Metadata = new Dictionary<string, object>
+                    {
+                        ["authentication_valid"] = true,
+                        ["inference_tested"] = true,
+                        ["inference_working"] = false,
+                        ["tested_model"] = modelToUse
+                    };
+                    quota.RawResponse = chatBody;
+                    return quota;
+                }
+
+                var unavailable = ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                    $"Mistral key authenticated via /v1/models, but inference returned HTTP {(int)chatResponse.StatusCode}: {TruncateResponse(chatBody)}");
+                unavailable.AvailableModels = models;
+                unavailable.Metadata = new Dictionary<string, object>
+                {
+                    ["authentication_valid"] = true,
+                    ["inference_tested"] = true,
+                    ["inference_working"] = false,
+                    ["tested_model"] = modelToUse
+                };
+                unavailable.RawResponse = chatBody;
+                return unavailable;
             }
             catch (Exception ex)
             {

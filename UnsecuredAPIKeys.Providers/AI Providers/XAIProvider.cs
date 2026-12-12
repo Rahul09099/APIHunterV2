@@ -100,10 +100,8 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
                 if (discoveredModels == null || discoveredModels.Count == 0)
                 {
-                    result.Metadata["inference_tested"] = false;
-                    result.Metadata["inference_working"] = false;
-                    result.Detail = "Valid X.AI key, but no available models were returned for inference testing.";
-                    return result;
+                    return ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                        "X.AI key authenticated, but /v1/models returned no models to test inference with");
                 }
 
                 // Step 2: Active inference test via POST /v1/chat/completions
@@ -210,25 +208,37 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                     }
                     else if (chatResponse.StatusCode == HttpStatusCode.Forbidden)
                     {
-                        result.Metadata["inference_working"] = false;
-                        result.Detail = $"Valid X.AI key — chat completion forbidden (403) for model '{modelToUse}' (ACL or model permission restriction).";
+                        result = ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                            $"X.AI key authenticated via /v1/models, but chat completion was forbidden (403) for model '{modelToUse}'");
                     }
                     else if (chatResponse.StatusCode == HttpStatusCode.TooManyRequests)
                     {
-                        result.Metadata["inference_working"] = false;
-                        result.Detail = $"Inference validation rate limited (429) on model '{modelToUse}'.";
+                        result = ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                            $"X.AI inference rate limited (429) on model '{modelToUse}' — validation unavailable");
                     }
                     else
                     {
-                        result.Metadata["inference_working"] = false;
-                        result.Detail = $"Valid X.AI key — authenticated, but inference request returned status {chatResponse.StatusCode}.";
+                        result = ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                            $"X.AI key authenticated, but inference request returned status {(int)chatResponse.StatusCode}");
+                    }
+
+                    if (result.Status == ValidationAttemptStatus.ValidationUnavailable)
+                    {
+                        result.RawResponse = chatBody;
+                        result.Metadata = new Dictionary<string, object>
+                        {
+                            ["authentication_valid"] = true,
+                            ["inference_tested"] = true,
+                            ["inference_working"] = false,
+                            ["tested_model"] = modelToUse
+                        };
                     }
                 }
                 catch (Exception ex)
                 {
                     _logger?.LogWarning("X.AI chat completion test failed: {Message}", ex.Message);
-                    result.Metadata["inference_tested"] = false;
-                    result.Metadata["inference_working"] = false;
+                    return ValidationResult.ValidationUnavailable(HttpStatusCode.ServiceUnavailable,
+                        $"X.AI inference test could not complete: {ex.Message}");
                 }
 
                 return result;

@@ -48,10 +48,12 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
             try
             {
                 // Step 1: Discover models via GET /v1/models (with fallback from api.together.ai to api.together.xyz)
-                var endpoints = new[] { "https://api.together.ai/v1", "https://api.together.xyz/v1" };
+                // Official base URL is api.together.xyz; api.together.ai is kept only
+                // as a fallback.
+                var endpoints = new[] { "https://api.together.xyz/v1", "https://api.together.ai/v1" };
                 HttpResponseMessage? modelsResponse = null;
                 string modelsBody = string.Empty;
-                string successfulBaseUrl = "https://api.together.ai/v1";
+                string successfulBaseUrl = "https://api.together.xyz/v1";
 
                 foreach (var baseUrl in endpoints)
                 {
@@ -124,10 +126,8 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
                 if (discoveredModels == null || discoveredModels.Count == 0)
                 {
-                    result.Metadata["inference_tested"] = false;
-                    result.Metadata["inference_working"] = false;
-                    result.Detail = "Valid Together AI key, but no available models were returned for inference testing.";
-                    return result;
+                    return ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                        "Together AI key authenticated, but /v1/models returned no models to test inference with");
                 }
 
                 var preferredOrder = new[]
@@ -186,26 +186,43 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                     }
                     else if (chatResponse.StatusCode == HttpStatusCode.Forbidden)
                     {
-                        result.Metadata["inference_working"] = false;
-                        result.Detail = $"Valid Together AI key — inference access forbidden (403) for model '{modelToUse}'.";
+                        // Authentication succeeded, but inference was refused. A key that
+                        // cannot run the operation must not be written as Valid.
+                        result = ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                            $"Together AI key authenticated via /v1/models, but inference was forbidden (403) for model '{modelToUse}'.");
                     }
                     else if (chatResponse.StatusCode == HttpStatusCode.TooManyRequests)
                     {
-                        result.Metadata["inference_working"] = false;
-                        result.Detail = $"Valid Together AI key — inference rate limited (429) on model '{modelToUse}'.";
+                        result = ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                            $"Together AI inference rate limited (429) on model '{modelToUse}' — validation unavailable.");
                     }
                     else
                     {
-                        // Auth succeeded at Step 1; non-200 here is an operation/model restriction
-                        result.Metadata["inference_working"] = false;
-                        result.Detail = $"Valid Together AI key — authenticated, but inference request returned status {chatResponse.StatusCode}.";
+                        // Auth succeeded at Step 1; non-200 here is an operation/model
+                        // restriction, not proof that inference works.
+                        result = ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                            $"Together AI key authenticated, but inference request returned status {(int)chatResponse.StatusCode}.");
+                    }
+
+                    if (result.Status == ValidationAttemptStatus.ValidationUnavailable)
+                    {
+                        result.RawResponse = chatBody;
+                        result.Metadata = new Dictionary<string, object>
+                        {
+                            ["authentication_valid"] = true,
+                            ["inference_tested"] = true,
+                            ["inference_working"] = false,
+                            ["tested_model"] = modelToUse
+                        };
                     }
                 }
                 catch (Exception ex)
                 {
                     _logger?.LogWarning("Together AI chat completion test failed: {Message}", ex.Message);
-                    result.Metadata["inference_tested"] = false;
-                    result.Metadata["inference_working"] = false;
+                    // A transport failure during inference proves nothing, so never
+                    // fall through to the Success result created by the models call.
+                    return ValidationResult.ValidationUnavailable(HttpStatusCode.ServiceUnavailable,
+                        $"Together AI inference test could not complete: {ex.Message}");
                 }
 
                 return result;

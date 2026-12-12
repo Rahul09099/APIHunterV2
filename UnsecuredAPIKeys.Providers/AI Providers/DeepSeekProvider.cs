@@ -83,6 +83,16 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                             string currency = GetStringValue(firstBalance, "currency", "USD");
                             
                             result.Balance = $"{total} {currency} (Grant: {granted}, Paid: {toppedUp})";
+
+                            // A zero/negative balance cannot pay for inference even
+                            // though /user/balance itself returned 200.
+                            if (decimal.TryParse(total, System.Globalization.NumberStyles.Any,
+                                    System.Globalization.CultureInfo.InvariantCulture, out decimal totalBalance) &&
+                                totalBalance <= 0m)
+                            {
+                                result.IsQuotaExceeded = true;
+                                result.Detail = "Valid DeepSeek key but the account balance is zero.";
+                            }
                             
                             // Determine tier
                             if (decimal.TryParse(toppedUp, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out decimal paid) && paid > 0)

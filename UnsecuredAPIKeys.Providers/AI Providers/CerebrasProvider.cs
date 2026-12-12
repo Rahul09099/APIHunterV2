@@ -52,12 +52,21 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
             _logger?.LogDebug("Cerebras models response: Status={Status}, Body={Body}",
                 modelsResponse.StatusCode, TruncateResponse(modelsBody));
 
-            if (modelsResponse.StatusCode == HttpStatusCode.Unauthorized ||
-                modelsResponse.StatusCode == HttpStatusCode.Forbidden)
+            if (modelsResponse.StatusCode == HttpStatusCode.Unauthorized)
             {
                 var unauthResult = ValidationResult.IsUnauthorized(modelsResponse.StatusCode, "Invalid Cerebras API key");
                 unauthResult.RawResponse = modelsBody;
                 return unauthResult;
+            }
+
+            if (modelsResponse.StatusCode == HttpStatusCode.Forbidden ||
+                modelsResponse.StatusCode == HttpStatusCode.TooManyRequests ||
+                (int)modelsResponse.StatusCode >= 500)
+            {
+                var unavailableResult = ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                    $"Cerebras models endpoint returned {(int)modelsResponse.StatusCode} — validation unavailable");
+                unavailableResult.RawResponse = modelsBody;
+                return unavailableResult;
             }
 
             if (!modelsResponse.IsSuccessStatusCode)
@@ -148,13 +157,17 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
             }
             else if ((int)chatResponse.StatusCode == 429)
             {
-                result = new ValidationResult
-                {
-                    Status = ValidationAttemptStatus.Valid,
-                    HttpStatusCode = chatResponse.StatusCode,
-                    IsQuotaExceeded = true,
-                    Detail = "Valid Cerebras key — inference request rate/quota limited"
-                };
+                var isQuota = ContainsAny(chatBody.ToLowerInvariant(), QuotaIndicators);
+                result = isQuota
+                    ? new ValidationResult
+                    {
+                        Status = ValidationAttemptStatus.Valid,
+                        HttpStatusCode = chatResponse.StatusCode,
+                        IsQuotaExceeded = true,
+                        Detail = "Valid Cerebras key — inference quota exhausted"
+                    }
+                    : ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                        "Cerebras inference rate limited (429) — validation unavailable");
                 result.AvailableModels = models;
                 result.Metadata = new Dictionary<string, object>
                 {
@@ -185,10 +198,11 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
             }
             else
             {
-                // Authenticated key, but chat inference returned unexpected HTTP error
-                result = ValidationResult.Success(chatResponse.StatusCode, "Valid Cerebras key (authenticated)");
+                // Authenticated via /models, but the real operation did not succeed.
+                // Never record this as Valid.
+                result = ValidationResult.ValidationUnavailable(chatResponse.StatusCode,
+                    $"Cerebras key authenticated via /models, but chat inference returned HTTP {(int)chatResponse.StatusCode}");
                 result.AvailableModels = models;
-                result.Detail = $"Valid Cerebras key (authenticated via /models; chat returned HTTP {(int)chatResponse.StatusCode})";
                 result.Metadata = new Dictionary<string, object>
                 {
                     ["authentication_valid"] = true,
