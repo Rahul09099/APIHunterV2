@@ -152,8 +152,11 @@ public sealed class SourcegraphSearchProvider : ISearchProvider
                 var owner = parts.Length > 1 ? parts[1] : repository;
                 var name = parts.Length > 2 ? string.Join('/', parts.Skip(2)) : repository;
                 var repoUrl = $"{hostRoot}/{repository.Trim('/')}";
-                var fileUrl = $"{repoUrl}/-/blob/{Uri.EscapeDataString(revision)}/{path.TrimStart('/')}";
-                var rawUrl = $"{repoUrl}/-/raw/{Uri.EscapeDataString(revision)}/{path.TrimStart('/')}";
+                // Sourcegraph addresses a revision with "@rev" before the API suffix;
+                // "/-/raw/{rev}/{path}" 404s. "@HEAD" resolves to the default branch.
+                var revisionUrl = $"{repoUrl}@{Uri.EscapeDataString(revision)}";
+                var fileUrl = $"{revisionUrl}/-/blob/{path.TrimStart('/')}";
+                var rawUrl = $"{revisionUrl}/-/raw/{path.TrimStart('/')}";
 
                 results.Add(new RepoReference
                 {
