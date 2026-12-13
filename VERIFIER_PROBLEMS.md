@@ -432,3 +432,19 @@ A follow-up sweep looked for probes that still returned `Success` from an endpoi
 
 Providers whose only non-destructive check is an authenticated account/billing read (ElevenLabs subscription, Stability balance, PiAPI account info, Kling costs, Pollo/A2E credits, DeepSeek balance, Runway task probe, Deepgram projects, AssemblyAI transcripts, RunPod pods, AWS Bedrock models, Azure OpenAI models, Leonardo models) are unchanged: each requires the provider credential and returns account-scoped data, and no free inference operation exists. A failed or inconclusive call still demotes the key via §10.5; only a 2xx is accepted.
 
+### 10.7 Search-surface expansion — 2026-12-13
+
+The scraper now accepts credentials for GitHub, GitLab, Sourcegraph, Hugging Face, and
+Azure DevOps (`docs/legacy-multi-provider-scraping.md`). This changes where keys are
+discovered, not how they are proven:
+
+- Every discovered key still goes through the same provider probe; a key scraped from a
+  non-GitHub source cannot become `Valid` without the §10.5 proof-of-work operation.
+- Inconclusive provider responses still demote an existing `Valid` key; adding scraping
+  sources cannot rescue an unverifiable key.
+- Deep Search partitioning remains GitHub-only. The other providers use their normal
+  paginated/cursor path.
+- Provider tasks persist query checkpoints through short-lived DbContexts, so parallel
+  GitHub/GitLab/Sourcegraph/Hugging Face/Azure DevOps scans cannot corrupt each other's
+  change tracking.
+

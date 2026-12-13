@@ -77,3 +77,8 @@ are created through the durable platform.
 - New provider credentials must be created with a valid `ProviderInstanceId`; the
   loader falls back to the schema default stable id only for legacy rows that predate
   the instance table.
+- Sourcegraph file content is fetched from `https://sourcegraph.com/{repo}@{rev}/-/raw/{path}`.
+  The revision must be addressed with `@rev`; `/-/raw/{rev}/{path}` returns 404.
+- Query checkpoint writes use a short-lived `DbContext` per provider task. The shared
+  scraper context is reserved for the single GitHub Deep Search task, so parallel
+  providers cannot trip EF Core's single-threaded change tracker.
