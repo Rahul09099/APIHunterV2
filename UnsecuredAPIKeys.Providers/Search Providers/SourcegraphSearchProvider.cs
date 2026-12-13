@@ -254,7 +254,7 @@ public sealed class SourcegraphSearchProvider : ISearchProvider
             var first = lines.EnumerateArray().FirstOrDefault();
             if (first.ValueKind == JsonValueKind.Object)
             {
-                return first.TryGetString("preview");
+                return first.TryGetString("preview") ?? first.TryGetString("line");
             }
         }
         return item.TryGetString("snippet");
