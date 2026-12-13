@@ -229,22 +229,42 @@ public class StatusController : ControllerBase
     }
 
     /// <summary>
-    /// Get GitHub tokens status
+    /// Get search-provider credentials (GitHub, GitLab, Sourcegraph, Hugging Face, Azure DevOps).
+    /// The route name is kept for backward compatibility; pass <paramref name="provider"/>
+    /// to filter to a single provider.
     /// </summary>
     [HttpGet("github-tokens")]
     public async Task<IActionResult> GetGitHubTokens(
         [FromHeader(Name = "X-Node-Token")] string? nodeToken,
-        [FromHeader(Name = "X-Access-Token")] string? accessToken)
+        [FromHeader(Name = "X-Access-Token")] string? accessToken,
+        [FromQuery] string? provider = null)
     {
         var access = await GetAccess(nodeToken, accessToken);
         if (access is null || !access.IsAdmin) return Unauthorized("Admin access required");
 
-        var tokens = await _dbService.GetGitHubTokensAsync(_dbContext);
+        SearchProviderEnum? filter = null;
+        if (!string.IsNullOrWhiteSpace(provider))
+        {
+            if (!Enum.TryParse<SearchProviderEnum>(provider, ignoreCase: true, out var parsed))
+            {
+                return BadRequest(new
+                {
+                    message = "Unsupported provider. Use GitHub, GitLab, Sourcegraph, HuggingFace, or AzureDevOps."
+                });
+            }
+            filter = parsed;
+        }
+
+        var tokens = await _dbService.GetSearchTokensAsync(_dbContext, filter);
         return Ok(tokens.Select(token => new
         {
             token.Id,
             credentialAlias = token.Alias,
             tokenPreview = token.Alias,
+            token.ProviderKind,
+            provider = (int)token.ProviderKind == 0
+                ? SearchProviderEnum.GitHub.ToString()
+                : token.ProviderKind.ToString(),
             token.IsEnabled,
             token.Source,
             token.LastClaimedUtc,

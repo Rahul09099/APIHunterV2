@@ -69,6 +69,7 @@ const UI = {
     queriesList: document.getElementById('queries-list'),
     
     newTokenInput: document.getElementById('new-token-input'),
+    newTokenProvider: document.getElementById('new-token-provider'),
     addTokenBtn: document.getElementById('add-token-btn'),
     tokensList: document.getElementById('tokens-list'),
     
@@ -1090,7 +1091,7 @@ async function fetchGitHubTokens() {
         UI.tokensList.innerHTML = '';
         
         if (data.length === 0) {
-            UI.tokensList.innerHTML = '<div class="text-center text-muted p-3">No GitHub tokens registered.</div>';
+            UI.tokensList.innerHTML = '<div class="text-center text-muted p-3">No search tokens registered.</div>';
             return;
         }
         
@@ -1101,10 +1102,12 @@ async function fetchGitHubTokens() {
             const lastUsedStr = t.lastUsedUTC 
                 ? `Used: ${new Date(t.lastUsedUTC).toLocaleString()}` 
                 : 'Never used';
+            const providerName = t.provider || 'GitHub';
+            const providerBadge = `<span class="badge" style="font-size:10px; padding:2px 6px; margin-right:6px; background:rgba(99,179,237,0.18); color:#63b3ed; border-radius:6px;">${escapeHtml(providerName)}</span>`;
                 
             div.innerHTML = `
                 <div>
-                    <div class="config-item-name">${t.tokenPreview}</div>
+                    <div class="config-item-name">${providerBadge}${escapeHtml(t.tokenPreview)}</div>
                     <small class="text-muted" style="font-size:11px;">${lastUsedStr}</small>
                 </div>
                 <div class="config-item-controls">
@@ -1120,17 +1123,19 @@ async function fetchGitHubTokens() {
     }
 }
 
-// Config: Add GitHub Token
+// Config: Add search-provider Token
 async function addGitHubToken() {
     const val = UI.newTokenInput.value.trim();
     if (!val) return;
+    const provider = UI.newTokenProvider?.value || 'GitHub';
     
     UI.addTokenBtn.disabled = true;
     
     try {
-        await apiCall('/api/Config/github-token', 'POST', { token: val });
+        const response = await apiCall('/api/Config/github-token', 'POST', { token: val, provider });
         UI.newTokenInput.value = '';
-        showNotification('GitHub token added.', 'success');
+        const warning = response?.warning ? ` ${response.warning}` : '';
+        showNotification(response?.message || `${provider} token added.${warning}`, response?.warning ? 'warning' : 'success');
         fetchGitHubTokens();
     } catch(err) {
         showNotification(`Failed to add token: ${err.message}`, 'danger');

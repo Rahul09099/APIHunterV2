@@ -751,6 +751,11 @@ body {
     margin-bottom: 20px;
 }
 
+.config-add-form select.form-input {
+    flex: 0 0 150px;
+    min-width: 130px;
+}
+
 .queries-list-container, .tokens-list-container {
     max-height: 300px;
     overflow-y: auto;

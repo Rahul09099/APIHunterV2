@@ -327,12 +327,22 @@
                                 <p style="margin-bottom: 0.5rem;"><strong style="color:#e2e8f0;">🐙 GitHub Classic Token:</strong> Go to <a href="https://github.com/settings/tokens" target="_blank" rel="noopener" style="color:#63b3ed; text-decoration: underline;">github.com/settings/tokens</a> &rarr; <em>Generate new token (classic)</em> &rarr; check <code>public_repo</code> &rarr; copy <code>ghp_...</code></p>
                                 <p style="margin-bottom: 0.5rem;"><strong style="color:#e2e8f0;">🔒 GitHub Fine-Grained Token:</strong> Go to <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener" style="color:#63b3ed; text-decoration: underline;">Fine-grained Tokens</a> &rarr; Repository access: <em>All / Public</em> &rarr; Repository permissions &rarr; <em>Contents (Read-only)</em> &rarr; copy <code>github_pat_...</code></p>
                                 <p style="margin-bottom: 0.5rem;"><strong style="color:#e2e8f0;">🦊 GitLab Token:</strong> Go to <a href="https://gitlab.com/-/user_settings/personal_access_tokens" target="_blank" rel="noopener" style="color:#63b3ed; text-decoration: underline;">gitlab.com/personal_access_tokens</a> &rarr; select <code>read_api</code> &rarr; copy <code>glpat-...</code></p>
+                                <p style="margin-bottom: 0.5rem;"><strong style="color:#e2e8f0;">🔭 Sourcegraph:</strong> Go to <a href="https://sourcegraph.com/user/settings/tokens" target="_blank" rel="noopener" style="color:#63b3ed; text-decoration: underline;">sourcegraph.com/user/settings/tokens</a> &rarr; create a read token &rarr; copy <code>sgp_...</code></p>
+                                <p style="margin-bottom: 0.5rem;"><strong style="color:#e2e8f0;">🤗 Hugging Face:</strong> Go to <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener" style="color:#63b3ed; text-decoration: underline;">huggingface.co/settings/tokens</a> &rarr; create a read token &rarr; copy <code>hf_...</code></p>
+                                <p style="margin-bottom: 0.5rem;"><strong style="color:#e2e8f0;">☁️ Azure DevOps:</strong> Create a PAT with <b>Code (Read)</b> at <a href="https://dev.azure.com/_usersSettings/tokens" target="_blank" rel="noopener" style="color:#63b3ed; text-decoration: underline;">dev.azure.com &rarr; Personal Access Tokens</a>. Set the instance Organization/Project first.</p>
                                 <p style="margin-bottom: 0; color: #f6e05e;"><strong>💡 Pro-Tip:</strong> Add 3–5 tokens for automatic round-robin rotation to avoid GitHub's 30 req/min rate limit.</p>
                             </div>
                         </details>
 
                         <div class="config-add-form">
-                            <input type="password" id="new-token-input" class="form-input" placeholder="ghp_... or glpat-...">
+                            <select id="new-token-provider" class="form-input">
+                                <option value="GitHub">GitHub</option>
+                                <option value="GitLab">GitLab</option>
+                                <option value="Sourcegraph">Sourcegraph</option>
+                                <option value="HuggingFace">Hugging Face</option>
+                                <option value="AzureDevOps">Azure DevOps</option>
+                            </select>
+                            <input type="password" id="new-token-input" class="form-input" placeholder="ghp_..., glpat-..., hf_..., sgp_...">
                             <button id="add-token-btn" class="btn btn-success">Add</button>
                         </div>
 

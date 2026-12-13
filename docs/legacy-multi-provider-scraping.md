@@ -51,6 +51,12 @@ accepts an optional `provider` field in the JSON body with the same names. Azure
 is stored even when the instance settings do not yet contain an `Organization`; the
 response returns a warning that scraping will fail until the instance is configured.
 
+The dashboard token form has a provider selector next to the token field. The
+compatibility listing route `GET /api/Status/github-tokens` now returns credentials for
+all providers, including a `provider` label per row, and accepts an optional
+`?provider=Sourcegraph` filter. Deletion still works by credential id regardless of
+provider.
+
 Gitea and Forgejo remain durable-path only. They are self-hosted providers with no
 canonical default instance, the legacy `ISearchProvider` signature has no settings
 channel of its own, and `DBContext.GetOrCreateDefaultProviderInstance` intentionally
