@@ -85,8 +85,9 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                         _logger?.LogDebug(ex, "Failed to parse HuggingFace whoami-v2 response JSON.");
                     }
 
-                    result.RawResponse = responseBody;
-                    return result;
+                    // whoami-v2 only proves token identity. Prove a real operation via
+                    // the official Hugging Face router before marking the key Valid.
+                    return await TryInferenceAsync(apiKey, httpClient, result);
                 }
 
                 if (response.StatusCode == HttpStatusCode.Unauthorized)
@@ -131,6 +132,110 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
             {
                 return ValidationResult.HasNetworkError(ex.Message);
             }
+        }
+
+        private async Task<ValidationResult> TryInferenceAsync(
+            string apiKey, HttpClient httpClient, ValidationResult identityResult)
+        {
+            string[] candidateModels =
+            [
+                "Qwen/Qwen3-8B",
+                "meta-llama/Llama-3.1-8B-Instruct",
+                "HuggingFaceTB/SmolLM3-3B"
+            ];
+
+            ValidationResult? lastFailure = null;
+
+            foreach (var model in candidateModels)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post,
+                    "https://router.huggingface.co/v1/chat/completions");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                request.Content = new StringContent(
+                    JsonSerializer.Serialize(new
+                    {
+                        model,
+                        messages = new[] { new { role = "user", content = "hi" } },
+                        max_tokens = 1
+                    }),
+                    System.Text.Encoding.UTF8,
+                    "application/json");
+
+                using var response = await httpClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                var bodyLower = body.ToLowerInvariant();
+
+                _logger?.LogDebug("HuggingFace inference response ({Model}): Status={Status}, Body={Body}",
+                    model, response.StatusCode, TruncateResponse(body));
+
+                if (IsSuccessStatusCode(response.StatusCode))
+                {
+                    identityResult.Detail = $"Valid HuggingFace token — inference succeeded with model '{model}'.";
+                    identityResult.Metadata["inference_tested"] = true;
+                    identityResult.Metadata["inference_working"] = true;
+                    identityResult.Metadata["tested_model"] = model;
+                    identityResult.RawResponse = body;
+                    return identityResult;
+                }
+
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "HuggingFace token authenticated via whoami-v2, but inference returned 401 — token scope restriction");
+                }
+
+                bool quotaExhausted =
+                    response.StatusCode == HttpStatusCode.PaymentRequired ||
+                    (response.StatusCode == HttpStatusCode.TooManyRequests &&
+                     (bodyLower.Contains("quota") || bodyLower.Contains("credit") ||
+                      bodyLower.Contains("exceeded") || bodyLower.Contains("included")));
+
+                if (quotaExhausted)
+                {
+                    var quota = ValidationResult.Success(response.StatusCode,
+                        "Valid HuggingFace token — included inference credits exhausted");
+                    quota.IsQuotaExceeded = true;
+                    quota.AccountTier = identityResult.AccountTier;
+                    quota.Metadata = identityResult.Metadata;
+                    quota.Metadata["inference_tested"] = true;
+                    quota.Metadata["inference_working"] = false;
+                    quota.Metadata["tested_model"] = model;
+                    quota.RawResponse = body;
+                    return quota;
+                }
+
+                if (response.StatusCode == HttpStatusCode.Forbidden ||
+                    response.StatusCode == HttpStatusCode.NotFound ||
+                    response.StatusCode == HttpStatusCode.BadRequest ||
+                    (int)response.StatusCode == 422)
+                {
+                    lastFailure = ValidationResult.HasHttpError(response.StatusCode,
+                        $"HuggingFace inference unavailable for model '{model}': {TruncateResponse(body)}");
+                    lastFailure.RawResponse = body;
+                    continue;
+                }
+
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "HuggingFace inference rate limited (429) — validation unavailable");
+                }
+
+                if ((int)response.StatusCode >= 500)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        $"HuggingFace inference service error ({(int)response.StatusCode}) — validation unavailable");
+                }
+
+                lastFailure = ValidationResult.HasHttpError(response.StatusCode,
+                    $"HuggingFace inference failed: {TruncateResponse(body)}");
+                lastFailure.RawResponse = body;
+                break;
+            }
+
+            return ValidationResult.ValidationUnavailable(
+                lastFailure?.HttpStatusCode ?? HttpStatusCode.ServiceUnavailable,
+                $"HuggingFace token authenticated via whoami-v2, but no inference model could be proven. {lastFailure?.Detail}");
         }
 
         protected override bool IsValidKeyFormat(string apiKey)

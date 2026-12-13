@@ -110,53 +110,50 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
                     if (quotaExceeded)
                     {
-                        return new ValidationResult
+                        // Usage metadata alone is not proof; still require a live search.
+                        var quotaSearch = await TrySearchAsync(apiKey, httpClient, currentPlan, metadata);
+                        if (quotaSearch.IsQuotaExceeded)
                         {
-                            Status = ValidationAttemptStatus.Valid,
-                            HttpStatusCode = response.StatusCode,
-                            IsQuotaExceeded = true,
-                            AccountTier = currentPlan,
-                            Detail = $"Valid Tavily key ({currentPlan} Plan) but monthly limit reached ({planUsage}/{planLimit})",
-                            Metadata = metadata,
-                            RawResponse = content
-                        };
+                            quotaSearch.Detail = $"Valid Tavily key ({currentPlan} Plan) but monthly limit reached ({planUsage}/{planLimit})";
+                        }
+                        quotaSearch.RawResponse ??= content;
+                        return quotaSearch;
                     }
 
-                    return new ValidationResult
-                    {
-                        Status = ValidationAttemptStatus.Valid,
-                        HttpStatusCode = response.StatusCode,
-                        AccountTier = currentPlan,
-                        Detail = $"Valid Tavily key ({currentPlan} Plan - Usage: {planUsage}/{planLimit})",
-                        Metadata = metadata,
-                        RawResponse = content
-                    };
+                    var searchResult = await TrySearchAsync(apiKey, httpClient, currentPlan, metadata);
+                    searchResult.RawResponse ??= content;
+                    return searchResult;
                 }
 
                 var contentLower = content.ToLowerInvariant();
 
-                // 429 / Quota / Limit exceeded errors
-                if (response.StatusCode == HttpStatusCode.TooManyRequests ||
-                    response.StatusCode == HttpStatusCode.PaymentRequired ||
-                    contentLower.Contains("quota") ||
-                    contentLower.Contains("limit") ||
-                    contentLower.Contains("exceeded"))
+                // 401 Unauthorized / Invalid key errors first: a 401 body may contain
+                // words like "limit", so it must not be mistaken for a quota failure.
+                if (response.StatusCode == HttpStatusCode.Unauthorized ||
+                    contentLower.Contains("invalid") ||
+                    contentLower.Contains("unauthorized"))
+                {
+                    return ValidationResult.IsUnauthorized(response.StatusCode, "Invalid Tavily API key.");
+                }
+
+                // Explicit payment/quota failure means authentication succeeded but the
+                // key cannot search right now.
+                if (response.StatusCode == HttpStatusCode.PaymentRequired ||
+                    contentLower.Contains("quota"))
                 {
                     return new ValidationResult
                     {
                         Status = ValidationAttemptStatus.Valid,
                         HttpStatusCode = response.StatusCode,
                         IsQuotaExceeded = true,
-                        Detail = $"Valid key but limit / quota exceeded: {TruncateResponse(content)}"
+                        Detail = $"Valid key but quota exhausted: {TruncateResponse(content)}"
                     };
                 }
 
-                // 401 Unauthorized / Invalid key errors
-                if (response.StatusCode == HttpStatusCode.Unauthorized ||
-                    contentLower.Contains("invalid") ||
-                    contentLower.Contains("unauthorized"))
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
                 {
-                    return ValidationResult.IsUnauthorized(response.StatusCode, "Invalid Tavily API key.");
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "Tavily usage endpoint rate limited (429) — validation unavailable");
                 }
 
                 if (response.StatusCode == HttpStatusCode.Forbidden)
@@ -176,6 +173,82 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
             catch (Exception ex)
             {
                 return ValidationResult.HasNetworkError(ex.Message);
+            }
+        }
+
+        private async Task<ValidationResult> TrySearchAsync(
+            string apiKey, HttpClient httpClient, string plan, Dictionary<string, object> metadata)
+        {
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.tavily.com/search");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                request.Content = new StringContent(
+                    JsonSerializer.Serialize(new { query = "test", max_results = 1 }),
+                    System.Text.Encoding.UTF8,
+                    "application/json");
+
+                using var response = await httpClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                var bodyLower = body.ToLowerInvariant();
+
+                _logger?.LogDebug("Tavily search response: Status={Status}, Body={Body}",
+                    response.StatusCode, TruncateResponse(body));
+
+                if (IsSuccessStatusCode(response.StatusCode))
+                {
+                    metadata["search_proven"] = true;
+                    return new ValidationResult
+                    {
+                        Status = ValidationAttemptStatus.Valid,
+                        HttpStatusCode = response.StatusCode,
+                        AccountTier = plan,
+                        Detail = $"Valid Tavily key ({plan} Plan) — live search succeeded.",
+                        Metadata = metadata,
+                        RawResponse = body
+                    };
+                }
+
+                bool quotaExhausted =
+                    response.StatusCode == HttpStatusCode.PaymentRequired ||
+                    (response.StatusCode == HttpStatusCode.TooManyRequests &&
+                     (bodyLower.Contains("quota") || bodyLower.Contains("credit") ||
+                      bodyLower.Contains("limit") || bodyLower.Contains("exceeded")));
+
+                if (quotaExhausted)
+                {
+                    metadata["search_proven"] = true;
+                    return new ValidationResult
+                    {
+                        Status = ValidationAttemptStatus.Valid,
+                        HttpStatusCode = response.StatusCode,
+                        IsQuotaExceeded = true,
+                        AccountTier = plan,
+                        Detail = $"Valid Tavily key ({plan} Plan) — quota or credit limit reached.",
+                        Metadata = metadata,
+                        RawResponse = body
+                    };
+                }
+
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "Tavily search rate limited (429) — validation unavailable");
+                }
+
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "Tavily usage endpoint authenticated, but search returned 401 — key scope restriction");
+                }
+
+                return ValidationResult.ValidationUnavailable(response.StatusCode,
+                    $"Tavily usage endpoint authenticated, but the search operation failed with HTTP {(int)response.StatusCode}");
+            }
+            catch (Exception ex)
+            {
+                return ValidationResult.ValidationUnavailable(HttpStatusCode.ServiceUnavailable,
+                    $"Tavily search could not complete: {ex.Message}");
             }
         }
 

@@ -171,12 +171,116 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 catch { result.Detail = "Valid Fireworks AI key"; }
 
                 result.RawResponse = accountBody;
-                return result;
+                return await TryInferenceAsync(apiKey, httpClient, result);
             }
             catch (Exception ex)
             {
                 return ValidationResult.HasNetworkError(ex.Message);
             }
+        }
+
+        private async Task<ValidationResult> TryInferenceAsync(
+            string apiKey, HttpClient httpClient, ValidationResult identityResult)
+        {
+            string[] candidateModels =
+            [
+                "accounts/fireworks/models/gpt-oss-120b",
+                "accounts/fireworks/models/llama-v3p3-70b-instruct",
+                "accounts/fireworks/models/deepseek-v3"
+            ];
+
+            ValidationResult? lastFailure = null;
+
+            foreach (var model in candidateModels)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post,
+                    "https://api.fireworks.ai/inference/v1/chat/completions");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                request.Content = new StringContent(
+                    JsonSerializer.Serialize(new
+                    {
+                        model,
+                        messages = new[] { new { role = "user", content = "hi" } },
+                        max_tokens = 1
+                    }),
+                    System.Text.Encoding.UTF8,
+                    "application/json");
+
+                using var response = await httpClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                var bodyLower = body.ToLowerInvariant();
+
+                _logger?.LogDebug("Fireworks AI inference response ({Model}): Status={Status}, Body={Body}",
+                    model, response.StatusCode, TruncateResponse(body));
+
+                if (IsSuccessStatusCode(response.StatusCode))
+                {
+                    identityResult.Detail = $"Valid Fireworks AI key — inference succeeded with model '{model}'.";
+                    identityResult.Metadata["inference_tested"] = true;
+                    identityResult.Metadata["inference_working"] = true;
+                    identityResult.Metadata["tested_model"] = model;
+                    identityResult.RawResponse = body;
+                    return identityResult;
+                }
+
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "Fireworks AI key authenticated via /v1/accounts, but inference returned 401 — key scope restriction");
+                }
+
+                bool quotaExhausted =
+                    response.StatusCode == HttpStatusCode.PaymentRequired ||
+                    (response.StatusCode == HttpStatusCode.TooManyRequests &&
+                     (bodyLower.Contains("quota") || bodyLower.Contains("billing") ||
+                      bodyLower.Contains("credit") || bodyLower.Contains("insufficient")));
+
+                if (quotaExhausted)
+                {
+                    var quota = ValidationResult.Success(response.StatusCode,
+                        "Valid Fireworks AI key — account credits or quota exhausted");
+                    quota.IsQuotaExceeded = true;
+                    quota.AccountTier = identityResult.AccountTier;
+                    quota.Metadata = identityResult.Metadata;
+                    quota.Metadata["inference_tested"] = true;
+                    quota.Metadata["inference_working"] = false;
+                    quota.Metadata["tested_model"] = model;
+                    quota.RawResponse = body;
+                    return quota;
+                }
+
+                if (response.StatusCode == HttpStatusCode.Forbidden ||
+                    response.StatusCode == HttpStatusCode.NotFound ||
+                    response.StatusCode == HttpStatusCode.BadRequest ||
+                    (int)response.StatusCode == 422)
+                {
+                    lastFailure = ValidationResult.HasHttpError(response.StatusCode,
+                        $"Fireworks AI inference unavailable for model '{model}': {TruncateResponse(body)}");
+                    lastFailure.RawResponse = body;
+                    continue;
+                }
+
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "Fireworks AI inference rate limited (429) — validation unavailable");
+                }
+
+                if ((int)response.StatusCode >= 500)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        $"Fireworks AI inference service error ({(int)response.StatusCode}) — validation unavailable");
+                }
+
+                lastFailure = ValidationResult.HasHttpError(response.StatusCode,
+                    $"Fireworks AI inference failed: {TruncateResponse(body)}");
+                lastFailure.RawResponse = body;
+                break;
+            }
+
+            return ValidationResult.ValidationUnavailable(
+                lastFailure?.HttpStatusCode ?? HttpStatusCode.ServiceUnavailable,
+                $"Fireworks AI key authenticated via /v1/accounts, but no inference model could be proven. {lastFailure?.Detail}");
         }
 
         protected override bool IsValidKeyFormat(string apiKey)

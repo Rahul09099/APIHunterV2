@@ -301,16 +301,18 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 case HttpStatusCode.NotFound: // 404
                     if (bodyLower.Contains("model") || bodyLower.Contains("not_found_error") || string.Equals(errorType, "not_found_error", StringComparison.OrdinalIgnoreCase))
                     {
-                        _logger?.LogInformation("API key is valid (404 model error confirms gateway acceptance)");
-                        return ValidationResult.Success(statusCode, "Valid key (model not found)");
+                        _logger?.LogInformation("Anthropic 404 model error: key accepted but no inference proof");
+                        return ValidationResult.ValidationUnavailable(statusCode,
+                            "Anthropic key authenticated, but the model request returned 404 — no inference proof");
                     }
                     return ValidationResult.HasHttpError(statusCode, $"Endpoint not found: {TruncateResponse(responseBody)}");
 
                 case HttpStatusCode.Forbidden: // 403 (permission_error)
                     if (string.Equals(errorType, "permission_error", StringComparison.OrdinalIgnoreCase) || bodyLower.Contains("permission_error"))
                     {
-                        _logger?.LogInformation("API key has permission restrictions but is valid (403)");
-                        return ValidationResult.Success(statusCode, "Valid key (permission restricted)");
+                        _logger?.LogInformation("Anthropic 403 permission error: key accepted but operation not permitted");
+                        return ValidationResult.ValidationUnavailable(statusCode,
+                            "Anthropic key authenticated, but the operation was forbidden (403 permission_error) — no inference proof");
                     }
                     return ValidationResult.HasHttpError(statusCode, errorMessage ?? "Anthropic access forbidden (403 Forbidden)");
 
@@ -328,8 +330,9 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                     if ((bodyLower.Contains("model") && (bodyLower.Contains("not found") || bodyLower.Contains("not_found") || bodyLower.Contains("does not exist"))) ||
                         string.Equals(errorType, "not_found_error", StringComparison.OrdinalIgnoreCase))
                     {
-                        _logger?.LogInformation("API key is valid (400 model-not-found confirms gateway acceptance)");
-                        return ValidationResult.Success(statusCode, "Valid key (model not found)");
+                        _logger?.LogInformation("Anthropic 400 model-not-found: key accepted but no inference proof");
+                        return ValidationResult.ValidationUnavailable(statusCode,
+                            "Anthropic key authenticated, but the model request returned 400 model-not-found — no inference proof");
                     }
 
                     if (ContainsAny(bodyLower, QuotaIndicators) ||

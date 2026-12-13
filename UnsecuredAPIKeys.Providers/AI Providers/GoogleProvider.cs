@@ -189,11 +189,11 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                     return ParseGoogleErrorResponse(generateBody, generateResponse.StatusCode, $"Generation failed on {modelPath}", modelsToUse, modelPath);
                 }
 
-                // Every candidate model was retired/unavailable. Step 1 already authenticated
-                // the key via the model-listing call, so do not mark a working key invalid.
-                var authOnlyResult = ValidationResult.Success(
-                    HttpStatusCode.OK,
-                    "Key authenticated via model listing (no runnable generateContent model found)");
+                // Every candidate model was retired/unavailable. Authentication alone is
+                // not proof that the key can perform an operation, so keep it out of Valid.
+                var authOnlyResult = ValidationResult.ValidationUnavailable(
+                    HttpStatusCode.NotFound,
+                    "Google AI key authenticated via model listing, but no runnable generateContent model was found for an inference test");
                 authOnlyResult.AvailableModels = modelsToUse;
                 authOnlyResult.Metadata = new Dictionary<string, object>
                 {

@@ -90,7 +90,9 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                         // Best-effort account metadata extraction
                     }
 
-                    return result;
+                    // /v1/account only proves identity. Prove an account-scoped
+                    // operation (reading the token owner's predictions) instead.
+                    return await TryListPredictionsAsync(apiKey, httpClient, result);
                 }
 
                 if (response.StatusCode == HttpStatusCode.Unauthorized)
@@ -137,6 +139,67 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
             catch (Exception ex)
             {
                 return ValidationResult.HasNetworkError(ex.Message);
+            }
+        }
+
+        private async Task<ValidationResult> TryListPredictionsAsync(
+            string apiKey, HttpClient httpClient, ValidationResult identityResult)
+        {
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get,
+                    "https://api.replicate.com/v1/predictions?limit=1");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                request.Headers.UserAgent.ParseAdd("UnsecuredAPIKeys-Lite/1.0");
+
+                using var response = await httpClient.SendAsync(request);
+                var body = await response.Content.ReadAsStringAsync();
+                var bodyLower = body.ToLowerInvariant();
+
+                _logger?.LogDebug("Replicate predictions response: Status={Status}, Body={Body}",
+                    response.StatusCode, TruncateResponse(body));
+
+                if (IsSuccessStatusCode(response.StatusCode))
+                {
+                    identityResult.Detail = "Valid Replicate token — account predictions are readable.";
+                    identityResult.Metadata["operation_tested"] = "GET /v1/predictions";
+                    identityResult.Metadata["operation_working"] = true;
+                    identityResult.RawResponse = body;
+                    return identityResult;
+                }
+
+                bool quotaExhausted =
+                    response.StatusCode == HttpStatusCode.PaymentRequired ||
+                    (response.StatusCode == HttpStatusCode.TooManyRequests &&
+                     (bodyLower.Contains("quota") || bodyLower.Contains("credit") ||
+                      bodyLower.Contains("billing") || bodyLower.Contains("insufficient")));
+
+                if (quotaExhausted)
+                {
+                    var quota = ValidationResult.Success(response.StatusCode,
+                        "Valid Replicate token — billing or quota limit blocks predictions");
+                    quota.IsQuotaExceeded = true;
+                    quota.AccountTier = identityResult.AccountTier;
+                    quota.Metadata = identityResult.Metadata;
+                    quota.Metadata["operation_tested"] = "GET /v1/predictions";
+                    quota.Metadata["operation_working"] = false;
+                    quota.RawResponse = body;
+                    return quota;
+                }
+
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    return ValidationResult.ValidationUnavailable(response.StatusCode,
+                        "Replicate token authenticated via /v1/account, but /v1/predictions returned 401 — token scope restriction");
+                }
+
+                return ValidationResult.ValidationUnavailable(response.StatusCode,
+                    $"Replicate token authenticated via /v1/account, but the predictions operation failed with HTTP {(int)response.StatusCode}");
+            }
+            catch (Exception ex)
+            {
+                return ValidationResult.ValidationUnavailable(HttpStatusCode.ServiceUnavailable,
+                    $"Replicate predictions probe could not complete: {ex.Message}");
             }
         }
 

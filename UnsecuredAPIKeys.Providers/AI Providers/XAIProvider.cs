@@ -132,10 +132,18 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
                 if (string.IsNullOrWhiteSpace(grokModel))
                 {
-                    result.Metadata["inference_tested"] = false;
-                    result.Metadata["inference_working"] = false;
-                    result.Detail = "Valid X.AI key, but no Grok chat model is available to this key for inference testing.";
-                    return result;
+                    // Authentication alone is not proof that the key can run inference.
+                    var noModel = ValidationResult.ValidationUnavailable(modelsResponse.StatusCode,
+                        "X.AI key authenticated via /v1/models, but no Grok chat model is available to this key for inference testing");
+                    noModel.AvailableModels = discoveredModels;
+                    noModel.Metadata = new Dictionary<string, object>
+                    {
+                        ["authentication_valid"] = true,
+                        ["inference_tested"] = false,
+                        ["inference_working"] = false
+                    };
+                    noModel.RawResponse = modelsBody;
+                    return noModel;
                 }
 
                 string modelToUse = grokModel;

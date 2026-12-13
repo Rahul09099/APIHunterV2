@@ -414,3 +414,21 @@ Consequences for consumers:
 - `Status = 1` is the only usable pool.
 - `Status = 7` is authentic but cannot do the real operation (no credits, test mode, missing send scope).
 - `Status = 6` is unproven/transient; do not publish it.
+
+### 10.6 Third pass — 2026-12-13: remove remaining auth-only probe successes
+
+A follow-up sweep looked for probes that still returned `Success` from an endpoint that only proves identity or exposes a public catalog. Each was changed so a key can only become `Valid` after a real operation:
+
+| Provider | Before | After |
+|---|---|---|
+| Cohere | `check-api-key` 403 → `Unauthorized`; non-2xx chat responses fell through; any 429 counted as quota | 401 only → `Unauthorized`; `check-api-key` 403/429/5xx → `ValidationUnavailable`; chat 403/plain-429/5xx → `ValidationUnavailable`; quota only when the 429 body says quota/billing/credit/insufficient/trial |
+| Google AI | all `generateContent` models failed → `Success` from the models listing | `ValidationUnavailable` (models listing is not proof) |
+| X.AI | `/v1/models` 200 but no Grok chat model → `Success` | `ValidationUnavailable` |
+| Anthropic | unused response helper returned `Success` on 404 model-not-found and 403 `permission_error` | helper returns `ValidationUnavailable` |
+| HuggingFace | `whoami-v2` 200 → `Success` | `whoami-v2` + router chat completion; 2xx inference required, 402/quota-429 → `ValidNoCredits`, everything else unproven |
+| Fireworks AI | `/v1/accounts` + quotas 200 → `Success` | accounts + 1-token `/inference/v1/chat/completions`; 2xx inference required, 402/quota-429 → `ValidNoCredits` |
+| Replicate | `/v1/account` 200 → `Success` | account + authenticated `GET /v1/predictions`; read operation must succeed, 402/quota → `ValidNoCredits` |
+| Tavily | `/usage` 200 → `Success`; 429 → `Success` with quota | usage + live `POST /search`; 2xx search required, 402/quota → `ValidNoCredits`, plain 429 → `ValidationUnavailable` |
+
+Providers whose only non-destructive check is an authenticated account/billing read (ElevenLabs subscription, Stability balance, PiAPI account info, Kling costs, Pollo/A2E credits, DeepSeek balance, Runway task probe, Deepgram projects, AssemblyAI transcripts, RunPod pods, AWS Bedrock models, Azure OpenAI models, Leonardo models) are unchanged: each requires the provider credential and returns account-scoped data, and no free inference operation exists. A failed or inconclusive call still demotes the key via §10.5; only a 2xx is accepted.
+

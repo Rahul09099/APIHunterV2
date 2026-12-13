@@ -36,9 +36,27 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 checkRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
                 
                 var checkResponse = await httpClient.SendAsync(checkRequest);
-                if (checkResponse.StatusCode == HttpStatusCode.Unauthorized || checkResponse.StatusCode == HttpStatusCode.Forbidden)
+                if (checkResponse.StatusCode == HttpStatusCode.Unauthorized)
                 {
                     return ValidationResult.IsUnauthorized(checkResponse.StatusCode);
+                }
+
+                if (checkResponse.StatusCode == HttpStatusCode.Forbidden)
+                {
+                    return ValidationResult.ValidationUnavailable(checkResponse.StatusCode,
+                        "Cohere check-api-key returned 403 Forbidden — permission restriction");
+                }
+
+                if ((int)checkResponse.StatusCode == 429)
+                {
+                    return ValidationResult.ValidationUnavailable(checkResponse.StatusCode,
+                        "Cohere check-api-key rate limited (429) — validation unavailable");
+                }
+
+                if ((int)checkResponse.StatusCode >= 500)
+                {
+                    return ValidationResult.ValidationUnavailable(checkResponse.StatusCode,
+                        $"Cohere check-api-key service error ({(int)checkResponse.StatusCode})");
                 }
 
                 if (IsSuccessStatusCode(checkResponse.StatusCode))
@@ -103,21 +121,44 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
                 }
                 else
                 {
-                    var result = ValidationResult.Success(response.StatusCode, $"Valid key but access issue: {TruncateResponse(responseBody)}");
-                    result.AccountTier = tierStr;
+                    var lowerBody = responseBody.ToLowerInvariant();
+                    bool isQuotaExhausted =
+                        response.StatusCode == (HttpStatusCode)429 &&
+                        (lowerBody.Contains("quota") ||
+                         lowerBody.Contains("billing") ||
+                         lowerBody.Contains("credit") ||
+                         lowerBody.Contains("insufficient") ||
+                         lowerBody.Contains("trial"));
 
-                    if (response.StatusCode == (HttpStatusCode)429 || ContainsAny(responseBody, new HashSet<string> { "quota", "billing", "limit", "insufficient", "trial" }))
+                    if (isQuotaExhausted)
                     {
+                        var result = ValidationResult.Success(response.StatusCode, "Valid Cohere key — quota or trial limit exhausted");
+                        result.AccountTier = tierStr;
                         result.IsQuotaExceeded = true;
                         result.Detail = $"Quota reached. {detailStr}";
-                    }
-                    else
-                    {
-                        return ValidationResult.HasHttpError(response.StatusCode, 
-                            $"API request failed with status {response.StatusCode}. {detailStr}");
+                        return result;
                     }
 
-                    return result;
+                    if (response.StatusCode == HttpStatusCode.Forbidden)
+                    {
+                        return ValidationResult.ValidationUnavailable(response.StatusCode,
+                            $"Cohere key authenticated, but chat inference was forbidden (403). {detailStr}");
+                    }
+
+                    if ((int)response.StatusCode == 429)
+                    {
+                        return ValidationResult.ValidationUnavailable(response.StatusCode,
+                            $"Cohere inference rate limited (429) — validation unavailable. {detailStr}");
+                    }
+
+                    if ((int)response.StatusCode >= 500)
+                    {
+                        return ValidationResult.ValidationUnavailable(response.StatusCode,
+                            $"Cohere chat service error ({(int)response.StatusCode}) — validation unavailable. {detailStr}");
+                    }
+
+                    return ValidationResult.HasHttpError(response.StatusCode,
+                        $"Cohere chat request failed with status {response.StatusCode}. {detailStr}");
                 }
             }
             catch (Exception ex)
