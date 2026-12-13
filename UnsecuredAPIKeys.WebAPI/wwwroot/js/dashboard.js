@@ -1146,7 +1146,7 @@ async function addGitHubToken() {
 
 // Config: Delete GitHub Token
 async function deleteGitHubToken(id) {
-    if (!confirm('Are you sure you want to delete this GitHub API token?')) return;
+    if (!confirm('Are you sure you want to disable this search credential?')) return;
     
     try {
         const response = await apiCall(`/api/Config/github-token/${id}`, 'DELETE');
