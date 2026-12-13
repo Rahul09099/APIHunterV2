@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Spectre.Console;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Net.Http.Json;
 using UnsecuredAPIKeys.Data;
@@ -49,7 +50,8 @@ public class ScraperService
 
     // Non-secret instance snapshots (scheme/host/base path/settings) keyed by StableId.
     // Legacy bridges need them for non-default endpoints; refreshed at the start of a run.
-    private Dictionary<Guid, SearchProviderInstance> _providerInstances = [];
+    // Concurrent because provider tasks may lazily add a disabled instance snapshot.
+    private ConcurrentDictionary<Guid, SearchProviderInstance> _providerInstances = new();
 
     // Worker Mode Properties
     public bool IsWorkerMode { get; set; } = false;
@@ -258,7 +260,8 @@ public class ScraperService
             .AsNoTracking()
             .Where(instance => instance.IsEnabled)
             .ToListAsync(cancellationToken);
-        _providerInstances = instances.ToDictionary(instance => instance.StableId);
+        _providerInstances = new ConcurrentDictionary<Guid, SearchProviderInstance>(
+            instances.ToDictionary(instance => instance.StableId));
     }
 
     private async Task<SearchProviderInstance?> GetProviderInstanceSnapshotAsync(
@@ -1671,7 +1674,10 @@ public class ScraperService
                             Branch = repoRef.Branch,
                             SearchQueryId = query.Id,
                             FoundUTC = DateTime.UtcNow,
-                            Provider = repoRef.Provider ?? (token.SearchProvider == SearchProviderEnum.GitLab ? "GitLab" : "GitHub")
+                            Provider = repoRef.Provider ??
+                                ((int)token.SearchProvider == 0
+                                    ? "GitHub"
+                                    : token.SearchProvider.ToString())
                         };
                         newKey.References.Add(newRepoRef);
 
