@@ -62,11 +62,11 @@ public sealed class AzureDevOpsSearchProvider : ISearchProvider
             : $"{query.Query} {extraQueryParams}";
         var skip = Math.Max(0, startPage - 1) * PageSize;
         var requestUri = $"{searchHost}/{scope}/_apis/search/codesearchresults?api-version=7.1";
-        var payload = JsonSerializer.Serialize(new
+        var payload = JsonSerializer.Serialize(new Dictionary<string, object?>
         {
-            searchText = effectiveQuery,
-            skip,
-            top = PageSize
+            ["searchText"] = effectiveQuery,
+            ["$skip"] = skip,
+            ["$top"] = PageSize
         });
 
         using var request = new HttpRequestMessage(HttpMethod.Post, requestUri)
