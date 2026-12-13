@@ -36,6 +36,11 @@ public class ScraperService
     private readonly SearchProviderAdapterRegistry _adapterRegistry;
     private readonly MasterSearchOperationService? _masterOperations;
 
+    // Provider dispatch runs in parallel, but CredentialMaterialAccessService reads
+    // through the scoped DbContext. Serialize that read so EF Core never sees two
+    // concurrent operations on one context.
+    private readonly SemaphoreSlim _credentialDecryptGate = new(1, 1);
+
     // Provider kinds whose adapters expose the legacy ISearchProvider bridge. Keep this
     // list in sync with the adapters that implement ISearchProvider; loading an extra
     // kind would make GetSearchProvider throw mid-scrape.
@@ -258,7 +263,6 @@ public class ScraperService
     {
         var instances = await _dbContext.SearchProviderInstances
             .AsNoTracking()
-            .Where(instance => instance.IsEnabled)
             .ToListAsync(cancellationToken);
         _providerInstances = new ConcurrentDictionary<Guid, SearchProviderInstance>(
             instances.ToDictionary(instance => instance.StableId));
@@ -1312,7 +1316,7 @@ public class ScraperService
                 var grant = _materialAccessService.GrantAfterCommit(
                     currentCredential,
                     Guid.NewGuid());
-                using var material = await _materialAccessService.DecryptGrantedAsync(
+                using var material = await DecryptCredentialAsync(
                     grant,
                     _cancellationTokenSource!.Token);
                 var providerInstance = await GetProviderInstanceSnapshotAsync(
@@ -1554,6 +1558,31 @@ public class ScraperService
         // parallel; the shared DbContext belongs to the single deep-search task (if any).
 
         return response;
+    }
+
+    /// <summary>
+    /// Serializes the credential-envelope read because provider dispatch runs in
+    /// parallel while the material-access service reads through the scoped DbContext.
+    /// </summary>
+    private async Task<CurrentOperationCredentialMaterial> DecryptCredentialAsync(
+        CredentialOperationGrant grant,
+        CancellationToken cancellationToken)
+    {
+        if (_materialAccessService is null)
+        {
+            throw new CredentialProtectionException(
+                "Current-operation credential access is not configured.");
+        }
+
+        await _credentialDecryptGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await _materialAccessService.DecryptGrantedAsync(grant, cancellationToken);
+        }
+        finally
+        {
+            _credentialDecryptGate.Release();
+        }
     }
 
     /// <summary>
