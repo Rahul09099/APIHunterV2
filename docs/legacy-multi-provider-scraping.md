@@ -19,8 +19,8 @@ even though the durable adapter platform already registered seven provider adapt
   public defaults.
 - Fetches file content through the provider's `ApiContentUrl` with provider-appropriate
   authentication (GitLab `PRIVATE-TOKEN` + Bearer, Azure DevOps Basic PAT, Hugging Face
-  Bearer, Sourcegraph Bearer). GitHub keeps its `raw.githubusercontent.com` fallback and
-  `main` → `master` retry.
+  Bearer, Sourcegraph `Authorization: token <pat>`). GitHub keeps its
+  `raw.githubusercontent.com` fallback and `main` → `master` retry.
 
 ## Bridges
 
