@@ -201,7 +201,9 @@ public sealed class SourcegraphSearchProvider : ISearchProvider
             return;
         }
 
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+        // Sourcegraph access tokens use the "token" scheme; Bearer is reserved for
+        // OAuth tokens. The UI provisions access tokens.
+        request.Headers.Authorization = new AuthenticationHeaderValue("token", token.Token);
     }
 
     private static JsonDocument? TryParse(string payload)

@@ -1893,6 +1893,14 @@ public class ScraperService
             return;
         }
 
+        if (string.Equals(provider, "Sourcegraph", StringComparison.OrdinalIgnoreCase))
+        {
+            // Sourcegraph access tokens use the "token" scheme, not Bearer.
+            client.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("token", credential);
+            return;
+        }
+
         if (string.Equals(provider, "Gitea", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(provider, "Forgejo", StringComparison.OrdinalIgnoreCase))
         {
