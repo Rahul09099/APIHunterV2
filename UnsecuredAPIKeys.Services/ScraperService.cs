@@ -1399,12 +1399,12 @@ public class ScraperService
         string displayQuery = query.Query + (effectiveParams != null ? $" {effectiveParams}" : "");
         Console.WriteLine($"[cyan]Searching: {Markup.Escape(displayQuery)}[/]");
 
-        // Update last search time (Only for Master)
+        // Update last search time (Only for Master). Use a short-lived factory context:
+        // provider tasks run in parallel and must never share one DbContext.
         if (!IsWorkerMode)
         {
             query.LastSearchUTC = DateTime.UtcNow;
-            _dbContext.SearchQueries.Update(query);
-            await _dbContext.SaveChangesAsync(_cancellationTokenSource!.Token);
+            await PersistQueryProgressAsync(query, _cancellationTokenSource!.Token);
         }
 
         // Search provider
@@ -1440,8 +1440,7 @@ public class ScraperService
                 }
 
                 // NOTE: LastSuccessfulSearchUTC is updated AFTER processing completes (see end of method)
-                _dbContext.SearchQueries.Update(query);
-                await _dbContext.SaveChangesAsync(_cancellationTokenSource!.Token);
+                await PersistQueryProgressAsync(query, _cancellationTokenSource!.Token);
             }
         }
         catch (Exception)
@@ -1531,8 +1530,7 @@ public class ScraperService
         if (!IsWorkerMode && resultsList.Count > 0 && processingFailures == 0)
         {
             query.LastSuccessfulSearchUTC = DateTime.UtcNow;
-            _dbContext.SearchQueries.Update(query);
-            await _dbContext.SaveChangesAsync(_cancellationTokenSource!.Token);
+            await PersistQueryProgressAsync(query, _cancellationTokenSource!.Token);
         }
         else if (!IsWorkerMode && processingFailures > 0)
         {
@@ -1552,10 +1550,27 @@ public class ScraperService
 
         AnsiConsole.Write(table);
 
-        // MEMORY OPTIMIZATION: Clear the change tracker
-        _dbContext.ChangeTracker.Clear();
+        // NOTE: Do not clear the shared change tracker here. Provider tasks run in
+        // parallel; the shared DbContext belongs to the single deep-search task (if any).
 
         return response;
+    }
+
+    /// <summary>
+    /// Persists query progress with a short-lived context so parallel provider tasks
+    /// never share (or clear) the long-lived DbContext's change tracker.
+    /// </summary>
+    private async Task PersistQueryProgressAsync(SearchQuery query, CancellationToken cancellationToken)
+    {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        await db.SearchQueries
+            .Where(candidate => candidate.Id == query.Id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(candidate => candidate.LastSearchUTC, query.LastSearchUTC)
+                .SetProperty(candidate => candidate.SearchResultsCount, query.SearchResultsCount)
+                .SetProperty(candidate => candidate.LastRepoPushedSeenUTC, query.LastRepoPushedSeenUTC)
+                .SetProperty(candidate => candidate.LastSuccessfulSearchUTC, query.LastSuccessfulSearchUTC),
+                cancellationToken);
     }
 
     private async Task<List<NodeReportDto>> ProcessResultAndCollectAsync(DBContext db, RepoReference repoRef, SearchProviderToken token, SearchQuery query, long? discoveredBy)
