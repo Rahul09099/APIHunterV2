@@ -66,7 +66,9 @@ public class ConfigController : ControllerBase
     }
 
     /// <summary>
-    /// Add a protected GitHub credential. The controller never writes envelope or fingerprint fields.
+    /// Add a protected search-provider credential. The controller never writes envelope or
+    /// fingerprint fields. GitHub remains the default when <c>Provider</c> is omitted;
+    /// GitLab, Sourcegraph, Hugging Face, and Azure DevOps can be selected explicitly.
     /// </summary>
     [HttpPost("github-token")]
     public async Task<IActionResult> AddGitHubToken(
@@ -84,7 +86,40 @@ public class ConfigController : ControllerBase
             return BadRequest(new { message = "Token is required" });
         }
 
-        var result = await _dbService.AddGitHubTokenAsync(_dbContext, request.Token);
+        if (!TryResolveSearchProvider(request.Provider, out var provider))
+        {
+            return BadRequest(new
+            {
+                message = "Unsupported provider. Use GitHub, GitLab, Sourcegraph, HuggingFace, or AzureDevOps."
+            });
+        }
+
+        string? warning = null;
+        if (provider == SearchProviderEnum.AzureDevOps)
+        {
+            var azureInstance = await _dbContext.SearchProviderInstances
+                .AsNoTracking()
+                .Where(instance => instance.ProviderKind == SearchProviderEnum.AzureDevOps)
+                .OrderBy(instance => instance.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (azureInstance is null)
+            {
+                return BadRequest(new
+                {
+                    message = "Azure DevOps has no provider instance configured yet."
+                });
+            }
+            if (string.IsNullOrWhiteSpace(azureInstance.SettingsJson) ||
+                !azureInstance.SettingsJson.Contains("Organization", StringComparison.OrdinalIgnoreCase))
+            {
+                warning = "Azure DevOps PAT stored, but scraping will fail until the instance SettingsJson contains an Organization.";
+            }
+        }
+
+        var result = await _dbService.AddSearchProviderTokenAsync(
+            _dbContext,
+            request.Token,
+            provider);
         if (!result.Created)
         {
             return Conflict(new
@@ -96,10 +131,55 @@ public class ConfigController : ControllerBase
 
         return Ok(new
         {
-            message = "GitHub credential added successfully",
+            message = $"{provider} credential added successfully",
+            provider = provider.ToString(),
             credentialId = result.Id,
-            credentialAlias = result.Alias
+            credentialAlias = result.Alias,
+            warning
         });
+    }
+
+    private static bool TryResolveSearchProvider(string? value, out SearchProviderEnum provider)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            provider = SearchProviderEnum.GitHub;
+            return true;
+        }
+
+        var normalized = value.Trim().Replace("-", string.Empty).Replace("_", string.Empty);
+        if (normalized.Equals("github", StringComparison.OrdinalIgnoreCase))
+        {
+            provider = SearchProviderEnum.GitHub;
+            return true;
+        }
+        if (normalized.Equals("gitlab", StringComparison.OrdinalIgnoreCase))
+        {
+            provider = SearchProviderEnum.GitLab;
+            return true;
+        }
+        if (normalized.Equals("sourcegraph", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("sg", StringComparison.OrdinalIgnoreCase))
+        {
+            provider = SearchProviderEnum.Sourcegraph;
+            return true;
+        }
+        if (normalized.Equals("huggingface", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("hf", StringComparison.OrdinalIgnoreCase))
+        {
+            provider = SearchProviderEnum.HuggingFace;
+            return true;
+        }
+        if (normalized.Equals("azuredevops", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("azure", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("ado", StringComparison.OrdinalIgnoreCase))
+        {
+            provider = SearchProviderEnum.AzureDevOps;
+            return true;
+        }
+
+        provider = SearchProviderEnum.Unknown;
+        return false;
     }
 
     /// <summary>
@@ -412,6 +492,7 @@ public class ConfigController : ControllerBase
 public class AddTokenRequest
 {
     public string Token { get; set; } = string.Empty;
+    public string? Provider { get; set; }
 }
 
 public class AddQueryRequest

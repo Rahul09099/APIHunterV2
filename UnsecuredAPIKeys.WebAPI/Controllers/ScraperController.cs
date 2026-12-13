@@ -78,17 +78,25 @@ public class ScraperController : ControllerBase
             : _jobManager.GetAllJobs().Any(j => j.JobType == jobName && j.Status == "Running");
         if (isAlreadyRunning) return Conflict(new { message = "A scraper job is already running." });
 
+        var legacyKinds = new[]
+        {
+            UnsecuredAPIKeys.Data.Common.SearchProviderEnum.GitHub,
+            UnsecuredAPIKeys.Data.Common.SearchProviderEnum.GitLab,
+            UnsecuredAPIKeys.Data.Common.SearchProviderEnum.Sourcegraph,
+            UnsecuredAPIKeys.Data.Common.SearchProviderEnum.HuggingFace,
+            UnsecuredAPIKeys.Data.Common.SearchProviderEnum.AzureDevOps
+        };
         var hasTokens = await _grantEvaluator.ApplyAuthorization(
                 _dbContext.SearchProviderTokens.Where(t =>
                     t.IsEnabled &&
-                    (t.SearchProvider == UnsecuredAPIKeys.Data.Common.SearchProviderEnum.GitHub || (int)t.SearchProvider == 0)),
+                    ((int)t.SearchProvider == 0 || legacyKinds.Contains(t.SearchProvider))),
                 SchedulerPrincipal.System)
             .AnyAsync();
 
         if (!hasTokens)
         {
             return BadRequest(new { 
-                message = "Scraper cannot start: No enabled GitHub search tokens configured in database. Please add a GitHub token first." 
+                message = "Scraper cannot start: No enabled search-provider credentials configured in database. Add a GitHub, GitLab, Sourcegraph, Hugging Face, or Azure DevOps credential first." 
             });
         }
 

@@ -115,7 +115,7 @@ public sealed class AzureDevOpsSearchProvider : ISearchProvider
             }
 
             var revision = item.TryGetString("version") ?? item.TryGetString("commitId") ?? "main";
-            var hostRoot = $"https://dev.azure.com";
+            var hostRoot = LegacySearchProviderHelpers.BuildHostRoot(token, DefaultHost);
             var repoUrl = $"{hostRoot}/{Uri.EscapeDataString(settings.Organization)}/{Uri.EscapeDataString(projectName)}/_git/{Uri.EscapeDataString(repositoryName)}";
             var rawUrl = $"{hostRoot}/{Uri.EscapeDataString(settings.Organization)}/{Uri.EscapeDataString(projectName)}/_apis/git/repositories/{Uri.EscapeDataString(repositoryName)}/items" +
                          $"?path={Uri.EscapeDataString(path)}&download=true&versionDescriptor.version={Uri.EscapeDataString(revision)}&api-version=7.1";

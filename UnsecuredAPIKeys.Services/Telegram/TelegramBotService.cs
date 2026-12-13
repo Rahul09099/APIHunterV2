@@ -380,7 +380,7 @@ public class TelegramBotService : BackgroundService
                         if (atfParts.Length == 2 && long.TryParse(atfParts[0], out long atfUserId))
                             await HandleAdminAddTokenForUserCommand(chatId, atfUserId, atfParts[1], cancellationToken);
                         else
-                            await _botClient.SendMessage(chatId, "❌ Usage: <code>/add_token_for &lt;userId&gt; &lt;token&gt;</code>", parseMode: ParseMode.Html, cancellationToken: cancellationToken);
+                            await _botClient.SendMessage(chatId, "❌ Usage: <code>/add_token_for &lt;userId&gt; [provider] &lt;token&gt;</code>", parseMode: ParseMode.Html, cancellationToken: cancellationToken);
                     }
                     break;
                 case "/broadcast":
@@ -709,7 +709,7 @@ public class TelegramBotService : BackgroundService
         help.AppendLine("├ /master_url - Master connection URL");
         help.AppendLine("├ /node_token - Your personal access token");
         help.AppendLine("├ /tokens - List your provider credentials");
-        help.AppendLine("├ /add_token &lt;token&gt; - Add a provider credential");
+        help.AppendLine("├ /add_token [provider] &lt;token&gt; - Add a provider credential");
         help.AppendLine("├ /token_guide - How to obtain & add tokens");
         help.AppendLine("└ /node_status - View your node status");
         help.AppendLine("├ /set_deploy_hook &lt;url&gt; - Save Render Deploy Hook");
@@ -726,7 +726,7 @@ public class TelegramBotService : BackgroundService
             help.AppendLine("├ /admins - List all admins");
             help.AppendLine("├ /set_admin &lt;id&gt; &lt;true/false&gt; - Toggle admin");
             help.AppendLine("├ /manage_tokens &lt;id&gt; - Manage user's provider credentials");
-            help.AppendLine("├ /add_token_for &lt;id&gt; &lt;token&gt; - Add credential for user");
+            help.AppendLine("├ /add_token_for &lt;id&gt; [provider] &lt;token&gt; - Add credential for user");
             help.AppendLine("├ /delete_token &lt;id&gt; - Disable a credential");
             help.AppendLine("├ /reenable_token &lt;id&gt; - Re-enable a credential");
             help.AppendLine("├ /replace_token &lt;id&gt; &lt;token&gt; - Replace credential material");
@@ -992,8 +992,16 @@ public class TelegramBotService : BackgroundService
         var currentPage = categoryPages[page];
         var pageGroups = allGroups.Where(g => currentPage.Targets.Contains(g)).OrderBy(g => Array.IndexOf(currentPage.Targets, g)).ToList();
 
+        var legacyKinds = new[]
+        {
+            SearchProviderEnum.GitHub,
+            SearchProviderEnum.GitLab,
+            SearchProviderEnum.Sourcegraph,
+            SearchProviderEnum.HuggingFace,
+            SearchProviderEnum.AzureDevOps
+        };
         var hasTokens = await dbContext.SearchProviderTokens
-            .AnyAsync(t => t.IsEnabled && (t.SearchProvider == SearchProviderEnum.GitHub || (int)t.SearchProvider == 0 || t.SearchProvider == SearchProviderEnum.GitLab), ct);
+            .AnyAsync(t => t.IsEnabled && ((int)t.SearchProvider == 0 || legacyKinds.Contains(t.SearchProvider)), ct);
 
         var sb = new StringBuilder();
         sb.AppendLine($"<b>📡 MISSION CONTROL: SCRAPER</b>");
@@ -1002,7 +1010,7 @@ public class TelegramBotService : BackgroundService
         if (!hasTokens)
         {
             sb.AppendLine("⚠️ <b>WARNING: No Search Tokens Configured!</b>");
-            sb.AppendLine("<i>The scraper requires at least one active GitHub or GitLab token to run.</i>");
+            sb.AppendLine("<i>The scraper requires at least one active GitHub, GitLab, Sourcegraph, Hugging Face, or Azure DevOps credential to run.</i>");
             sb.AppendLine("👉 Add a token using <code>/add_token &lt;token&gt;</code>");
             sb.AppendLine("⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯");
         }
@@ -1289,6 +1297,27 @@ public class TelegramBotService : BackgroundService
         guide.AppendLine("│ 3. Click <i>Create personal access token</i> and copy (starts with <code>glpat-</code>)");
         guide.AppendLine("└ <b>Command:</b> <code>/add_token glpat-YourGitLabTokenHere</code>");
         guide.AppendLine();
+        guide.AppendLine("🔭 <b>4. Sourcegraph</b>");
+        guide.AppendLine("├ <b>URL:</b> <a href=\"https://sourcegraph.com/user/settings/tokens\">sourcegraph.com/user/settings/tokens</a>");
+        guide.AppendLine("├ <b>Steps:</b>");
+        guide.AppendLine("│ 1. Create a token with <b>read</b> access");
+        guide.AppendLine("│ 2. Copy the token (usually starts with <code>sgp_</code>)");
+        guide.AppendLine("└ <b>Command:</b> <code>/add_token sourcegraph sgp_YourTokenHere</code>");
+        guide.AppendLine();
+        guide.AppendLine("🤗 <b>5. Hugging Face</b>");
+        guide.AppendLine("├ <b>URL:</b> <a href=\"https://huggingface.co/settings/tokens\">huggingface.co/settings/tokens</a>");
+        guide.AppendLine("├ <b>Steps:</b>");
+        guide.AppendLine("│ 1. Create a <b>read</b> token");
+        guide.AppendLine("│ 2. Copy the token (starts with <code>hf_</code>)");
+        guide.AppendLine("└ <b>Command:</b> <code>/add_token hf_YourTokenHere</code>");
+        guide.AppendLine();
+        guide.AppendLine("☁️ <b>6. Azure DevOps</b>");
+        guide.AppendLine("├ <b>URL:</b> <a href=\"https://dev.azure.com/_usersSettings/tokens\">dev.azure.com → Personal Access Tokens</a>");
+        guide.AppendLine("├ <b>Steps:</b>");
+        guide.AppendLine("│ 1. Create a PAT with <b>Code (Read)</b> scope");
+        guide.AppendLine("│ 2. Set the provider instance Organization/Project in SettingsJson");
+        guide.AppendLine("└ <b>Command:</b> <code>/add_token azure YourPatHere</code>");
+        guide.AppendLine();
         guide.AppendLine("💡 <b>Pro-Tips & Management:</b>");
         guide.AppendLine("• <b>Rotation:</b> Add 3–5 GitHub tokens to rotate and easily bypass GitHub's 30 req/min rate limit.");
         guide.AppendLine("• <b>List Tokens:</b> <code>/tokens</code>");
@@ -1303,24 +1332,25 @@ public class TelegramBotService : BackgroundService
             cancellationToken: ct);
     }
 
-    private async Task HandleAddTokenCommand(long chatId, string token, CancellationToken ct)
+    private async Task HandleAddTokenCommand(long chatId, string input, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(token))
+        if (!TryParseTokenRequest(input, out var provider, out var token, out var parseError))
         {
-            await _botClient.SendMessage(chatId, "❌ Please provide the token: /add_token <token>", cancellationToken: ct);
+            await _botClient.SendMessage(
+                chatId,
+                parseError ?? "❌ Please provide the token: /add_token [provider] <token>",
+                parseMode: ParseMode.Html,
+                cancellationToken: ct);
             return;
         }
 
         using var scope = _serviceProvider.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<DBContext>();
         var dbService = scope.ServiceProvider.GetRequiredService<DatabaseService>();
-        
-        var isGitLab = token.StartsWith("glpat-", StringComparison.OrdinalIgnoreCase);
-        var provider = isGitLab ? SearchProviderEnum.GitLab : SearchProviderEnum.GitHub;
 
         var result = await dbService.AddSearchProviderTokenAsync(dbContext, token, provider, chatId);
 
-        var providerName = isGitLab ? "GitLab" : "GitHub";
+        var providerName = FormatProviderName(provider);
         var message = result.Created
             ? $"✅ {providerName} credential added successfully (alias <code>{result.Alias}</code>)."
             : $"ℹ️ {providerName} credential already exists (alias <code>{result.Alias}</code>).";
@@ -1329,6 +1359,123 @@ public class TelegramBotService : BackgroundService
             message,
             parseMode: ParseMode.Html,
             cancellationToken: ct);
+    }
+
+    private static string FormatProviderName(SearchProviderEnum provider) => provider switch
+    {
+        SearchProviderEnum.HuggingFace => "Hugging Face",
+        SearchProviderEnum.AzureDevOps => "Azure DevOps",
+        _ => provider.ToString()
+    };
+
+    /// <summary>
+    /// Accepts <c>/add_token &lt;token&gt;</c> and the explicit
+    /// <c>/add_token &lt;provider&gt; &lt;token&gt;</c> form. Tokens that carry a
+    /// recognizable prefix are routed automatically; everything else keeps the legacy
+    /// GitHub default.
+    /// </summary>
+    private static bool TryParseTokenRequest(
+        string input,
+        out SearchProviderEnum provider,
+        out string token,
+        out string? error)
+    {
+        provider = SearchProviderEnum.GitHub;
+        token = (input ?? string.Empty).Trim();
+        error = null;
+
+        if (token.Length == 0)
+        {
+            error = "❌ Please provide the token: /add_token [provider] &lt;token&gt;";
+            return false;
+        }
+
+        var parts = token.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 2 && TryParseProviderName(parts[0], out var explicitProvider))
+        {
+            if (explicitProvider is SearchProviderEnum.Gitea or SearchProviderEnum.Forgejo)
+            {
+                error = "❌ Gitea/Forgejo are not available in the legacy scraper yet. Configure them through the durable search-platform API.";
+                return false;
+            }
+
+            provider = explicitProvider;
+            token = parts[1].Trim();
+            if (token.Length == 0)
+            {
+                error = "❌ Please provide the token after the provider name.";
+                return false;
+            }
+            return true;
+        }
+
+        if (parts.Length == 2 && TryParseUnknownProviderWord(parts[0]))
+        {
+            error = "❌ Unsupported provider. Use GitHub, GitLab, Sourcegraph, HuggingFace, or AzureDevOps.";
+            return false;
+        }
+
+        if (token.StartsWith("glpat-", StringComparison.OrdinalIgnoreCase) ||
+            token.StartsWith("glptt-", StringComparison.OrdinalIgnoreCase) ||
+            token.StartsWith("gloas-", StringComparison.OrdinalIgnoreCase))
+        {
+            provider = SearchProviderEnum.GitLab;
+        }
+        else if (token.StartsWith("hf_", StringComparison.OrdinalIgnoreCase))
+        {
+            provider = SearchProviderEnum.HuggingFace;
+        }
+        else if (token.StartsWith("sgp_", StringComparison.OrdinalIgnoreCase) ||
+                 token.StartsWith("sgs_", StringComparison.OrdinalIgnoreCase))
+        {
+            provider = SearchProviderEnum.Sourcegraph;
+        }
+
+        return true;
+    }
+
+    private static bool TryParseProviderName(string value, out SearchProviderEnum provider)
+    {
+        var normalized = value.Trim().Replace("-", string.Empty).Replace("_", string.Empty);
+        switch (normalized.ToLowerInvariant())
+        {
+            case "github":
+                provider = SearchProviderEnum.GitHub;
+                return true;
+            case "gitlab":
+                provider = SearchProviderEnum.GitLab;
+                return true;
+            case "sourcegraph":
+            case "sg":
+                provider = SearchProviderEnum.Sourcegraph;
+                return true;
+            case "huggingface":
+            case "hf":
+                provider = SearchProviderEnum.HuggingFace;
+                return true;
+            case "azuredevops":
+            case "azure":
+            case "ado":
+                provider = SearchProviderEnum.AzureDevOps;
+                return true;
+            case "gitea":
+                provider = SearchProviderEnum.Gitea;
+                return true;
+            case "forgejo":
+                provider = SearchProviderEnum.Forgejo;
+                return true;
+            default:
+                provider = SearchProviderEnum.Unknown;
+                return false;
+        }
+    }
+
+    private static bool TryParseUnknownProviderWord(string value)
+    {
+        // Only reject a leading word when it is clearly meant as a provider selector.
+        var normalized = value.Trim();
+        return normalized.Equals("unknown", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals("bitbucket", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task HandleDeleteTokenCommand(long chatId, string arg, bool isAdmin, CancellationToken ct)
@@ -2382,11 +2529,15 @@ public class TelegramBotService : BackgroundService
     /// <summary>
     /// Admin: add a search provider token on behalf of a subscriber.
     /// </summary>
-    private async Task HandleAdminAddTokenForUserCommand(long chatId, long targetUserId, string token, CancellationToken ct)
+    private async Task HandleAdminAddTokenForUserCommand(long chatId, long targetUserId, string input, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(token))
+        if (!TryParseTokenRequest(input, out var provider, out var token, out var parseError))
         {
-            await _botClient.SendMessage(chatId, "❌ Token cannot be empty.", cancellationToken: ct);
+            await _botClient.SendMessage(
+                chatId,
+                parseError ?? "❌ Token cannot be empty.",
+                parseMode: ParseMode.Html,
+                cancellationToken: ct);
             return;
         }
 
@@ -2401,9 +2552,6 @@ public class TelegramBotService : BackgroundService
             return;
         }
 
-        var isGitLab = token.StartsWith("glpat-", StringComparison.OrdinalIgnoreCase);
-        var provider = isGitLab ? SearchProviderEnum.GitLab : SearchProviderEnum.GitHub;
-
         var result = await dbService.AddSearchProviderTokenAsync(
             dbContext,
             token,
@@ -2411,7 +2559,7 @@ public class TelegramBotService : BackgroundService
             targetUserId);
 
         var nameStr = !string.IsNullOrEmpty(targetUser.Username) ? $"@{targetUser.Username}" : $"{targetUserId}";
-        var providerName = isGitLab ? "GitLab" : "GitHub";
+        var providerName = FormatProviderName(provider);
         var message = result.Created
             ? $"✅ {providerName} credential added for <b>{System.Net.WebUtility.HtmlEncode(nameStr)}</b> (alias <code>{result.Alias}</code>)."
             : $"ℹ️ That {providerName} credential already exists (alias <code>{result.Alias}</code>).";

@@ -32,6 +32,25 @@ even though the durable adapter platform already registered seven provider adapt
 | Hugging Face | `HuggingFaceSearchProvider` | token optional | Hub model/dataset/Space enumeration + tree walk |
 | Azure DevOps | `AzureDevOpsSearchProvider` | PAT required | `almsearch.dev.azure.com` Code Search |
 
+## Adding credentials for the new providers
+
+The Telegram credential command now accepts an optional provider selector:
+
+```
+/add_token sourcegraph <token>
+/add_token huggingface <token>
+/add_token azure <token>
+```
+
+`hf_` tokens are routed to Hugging Face and `sgp_`/`sgs_` tokens to Sourcegraph
+automatically; everything else keeps the GitHub default. Administrators can also pass
+a provider selector through `/add_token_for <userId> [provider] <token>`.
+
+The HTTP credential route `POST /api/Config/github-token` (kept for compatibility)
+accepts an optional `provider` field in the JSON body with the same names. Azure DevOps
+is stored even when the instance settings do not yet contain an `Organization`; the
+response returns a warning that scraping will fail until the instance is configured.
+
 Gitea and Forgejo remain durable-path only. They are self-hosted providers with no
 canonical default instance, the legacy `ISearchProvider` signature has no settings
 channel of its own, and `DBContext.GetOrCreateDefaultProviderInstance` intentionally
