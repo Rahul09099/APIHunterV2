@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using UnsecuredAPIKeys.Data.Common;
+using UnsecuredAPIKeys.Data.Models;
 using UnsecuredAPIKeys.Providers._Interfaces;
 
 namespace UnsecuredAPIKeys.Providers.Search_Providers;
@@ -17,13 +18,15 @@ namespace UnsecuredAPIKeys.Providers.Search_Providers;
 /// terminal parsing, reconnect-safe Last Safe Checkpoints, and bounded untrusted parsing.
 /// Gated by Operation Slots and credential Claim Leases. Never swallows errors.
 /// </summary>
-public sealed class SourcegraphSearchProviderAdapter : ISearchProviderAdapter
+public sealed class SourcegraphSearchProviderAdapter : ISearchProviderAdapter, ISearchProvider
 {
     private readonly IHttpClientFactory? _httpClientFactory;
     private readonly HttpClient? _directClient;
     private readonly ISearchProviderOutcomeClassifier _classifier;
+    private readonly SourcegraphSearchProvider? _legacyProvider;
 
     public SearchProviderEnum ProviderKind => SearchProviderEnum.Sourcegraph;
+    public string ProviderName => "Sourcegraph";
 
     public string AdapterVersion => "sourcegraph-stream-v1";
 
@@ -49,6 +52,7 @@ public sealed class SourcegraphSearchProviderAdapter : ISearchProviderAdapter
     {
         _directClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _classifier = classifier ?? new SourcegraphResponseClassifier();
+        _legacyProvider = new SourcegraphSearchProvider(httpClient);
     }
 
     [ActivatorUtilitiesConstructor]
@@ -58,7 +62,19 @@ public sealed class SourcegraphSearchProviderAdapter : ISearchProviderAdapter
     {
         _httpClientFactory = httpClientFactory;
         _classifier = classifier ?? new SourcegraphResponseClassifier();
+        _legacyProvider = httpClientFactory is null
+            ? null
+            : new SourcegraphSearchProvider(httpClientFactory.CreateClient("SourcegraphLegacySearch"));
     }
+
+    public Task<SearchResponse> SearchAsync(
+        SearchQuery query,
+        SearchProviderToken? token,
+        string? extraQueryParams,
+        int startPage = 1) =>
+        (_legacyProvider ?? throw new InvalidOperationException(
+            "The Sourcegraph adapter was created without an HttpClient factory and cannot run the legacy search bridge."))
+        .SearchAsync(query, token, extraQueryParams, startPage);
 
     private HttpClient CreateClient(ValidatedProviderInstance instance)
     {

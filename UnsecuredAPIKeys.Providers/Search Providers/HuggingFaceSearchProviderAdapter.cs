@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using UnsecuredAPIKeys.Data.Common;
+using UnsecuredAPIKeys.Data.Models;
 using UnsecuredAPIKeys.Providers._Interfaces;
 
 namespace UnsecuredAPIKeys.Providers.Search_Providers;
@@ -16,13 +17,15 @@ namespace UnsecuredAPIKeys.Providers.Search_Providers;
 /// Never scrapes website pages or undocumented routes. Public operations require
 /// capability + consent + Slot (dual gate); credentialed paths require Claim+Slot.
 /// </summary>
-public sealed class HuggingFaceSearchProviderAdapter : ISearchProviderAdapter
+public sealed class HuggingFaceSearchProviderAdapter : ISearchProviderAdapter, ISearchProvider
 {
     private readonly IHttpClientFactory? _httpClientFactory;
     private readonly HttpClient? _directClient;
     private readonly ISearchProviderOutcomeClassifier _classifier;
+    private readonly HuggingFaceSearchProvider? _legacyProvider;
 
     public SearchProviderEnum ProviderKind => SearchProviderEnum.HuggingFace;
+    public string ProviderName => "HuggingFace";
 
     public string AdapterVersion => "huggingface-hub-v1";
 
@@ -46,6 +49,7 @@ public sealed class HuggingFaceSearchProviderAdapter : ISearchProviderAdapter
     {
         _directClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _classifier = classifier ?? new HuggingFaceResponseClassifier();
+        _legacyProvider = new HuggingFaceSearchProvider(httpClient);
     }
 
     [ActivatorUtilitiesConstructor]
@@ -55,7 +59,19 @@ public sealed class HuggingFaceSearchProviderAdapter : ISearchProviderAdapter
     {
         _httpClientFactory = httpClientFactory;
         _classifier = classifier ?? new HuggingFaceResponseClassifier();
+        _legacyProvider = httpClientFactory is null
+            ? null
+            : new HuggingFaceSearchProvider(httpClientFactory.CreateClient("HuggingFaceLegacySearch"));
     }
+
+    public Task<SearchResponse> SearchAsync(
+        SearchQuery query,
+        SearchProviderToken? token,
+        string? extraQueryParams,
+        int startPage = 1) =>
+        (_legacyProvider ?? throw new InvalidOperationException(
+            "The Hugging Face adapter was created without an HttpClient factory and cannot run the legacy search bridge."))
+        .SearchAsync(query, token, extraQueryParams, startPage);
 
     private HttpClient CreateClient(ValidatedProviderInstance instance)
     {

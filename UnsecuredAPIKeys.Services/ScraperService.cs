@@ -35,6 +35,22 @@ public class ScraperService
     private readonly SearchProviderAdapterRegistry _adapterRegistry;
     private readonly MasterSearchOperationService? _masterOperations;
 
+    // Provider kinds whose adapters expose the legacy ISearchProvider bridge. Keep this
+    // list in sync with the adapters that implement ISearchProvider; loading an extra
+    // kind would make GetSearchProvider throw mid-scrape.
+    private static readonly SearchProviderEnum[] LegacySearchProviderKinds =
+    [
+        SearchProviderEnum.GitHub,
+        SearchProviderEnum.GitLab,
+        SearchProviderEnum.Sourcegraph,
+        SearchProviderEnum.HuggingFace,
+        SearchProviderEnum.AzureDevOps
+    ];
+
+    // Non-secret instance snapshots (scheme/host/base path/settings) keyed by StableId.
+    // Legacy bridges need them for non-default endpoints; refreshed at the start of a run.
+    private Dictionary<Guid, SearchProviderInstance> _providerInstances = [];
+
     // Worker Mode Properties
     public bool IsWorkerMode { get; set; } = false;
     public string? MasterApiUrl { get; set; }
@@ -223,6 +239,47 @@ public class ScraperService
         return SchedulerPrincipal.ForTelegram(initiatingTelegramId.Value, isSuperAdmin);
     }
 
+    private static SearchProviderEnum NormalizeProviderKind(SearchProviderEnum providerKind) =>
+        (int)providerKind == 0 ? SearchProviderEnum.GitHub : providerKind;
+
+    private static Guid DefaultInstanceStableId(SearchProviderEnum providerKind) => providerKind switch
+    {
+        SearchProviderEnum.GitHub => ProviderInstanceSchema.DefaultGitHubStableId,
+        SearchProviderEnum.GitLab => ProviderInstanceSchema.DefaultGitLabStableId,
+        SearchProviderEnum.Sourcegraph => ProviderInstanceSchema.DefaultSourcegraphStableId,
+        SearchProviderEnum.HuggingFace => ProviderInstanceSchema.DefaultHuggingFaceStableId,
+        SearchProviderEnum.AzureDevOps => ProviderInstanceSchema.DefaultAzureDevOpsStableId,
+        _ => ProviderInstanceSchema.DefaultGitHubStableId
+    };
+
+    private async Task RefreshProviderInstanceCacheAsync(CancellationToken cancellationToken)
+    {
+        var instances = await _dbContext.SearchProviderInstances
+            .AsNoTracking()
+            .Where(instance => instance.IsEnabled)
+            .ToListAsync(cancellationToken);
+        _providerInstances = instances.ToDictionary(instance => instance.StableId);
+    }
+
+    private async Task<SearchProviderInstance?> GetProviderInstanceSnapshotAsync(
+        Guid stableId,
+        CancellationToken cancellationToken)
+    {
+        if (_providerInstances.TryGetValue(stableId, out var cached))
+        {
+            return cached;
+        }
+
+        var instance = await _dbContext.SearchProviderInstances
+            .AsNoTracking()
+            .FirstOrDefaultAsync(candidate => candidate.StableId == stableId, cancellationToken);
+        if (instance is not null)
+        {
+            _providerInstances[stableId] = instance;
+        }
+        return instance;
+    }
+
     private async Task<List<CredentialOperationReference>> LoadAuthorizedCredentialReferencesAsync(
         SchedulerPrincipal? principal,
         CancellationToken cancellationToken)
@@ -232,26 +289,44 @@ public class ScraperService
             return [];
         }
 
+        var legacyKinds = LegacySearchProviderKinds;
         var query = _grantEvaluator.ApplyAuthorization(
             _dbContext.SearchProviderTokens
                 .AsNoTracking()
+                .Include(credential => credential.ProviderInstance)
                 .Where(credential =>
                     credential.IsEnabled &&
                     !credential.IsArchived &&
-                    (credential.SearchProvider == SearchProviderEnum.GitHub ||
-                     (int)credential.SearchProvider == 0 ||
-                     credential.SearchProvider == SearchProviderEnum.GitLab)),
+                    ((int)credential.SearchProvider == 0 ||
+                     legacyKinds.Contains(credential.SearchProvider))),
             principal);
 
-        return await query
+        var credentials = await query
             .OrderBy(credential => credential.Id)
+            .Select(credential => new
+            {
+                credential.StableId,
+                ProviderKind = (int)credential.SearchProvider == 0
+                    ? SearchProviderEnum.GitHub
+                    : credential.SearchProvider,
+                InstanceStableId = credential.ProviderInstance != null
+                    ? credential.ProviderInstance.StableId
+                    : Guid.Empty,
+                credential.Revision,
+                credential.LeaseId
+            })
+            .ToListAsync(cancellationToken);
+
+        return credentials
             .Select(credential => new CredentialOperationReference(
                 credential.StableId,
-                credential.SearchProvider == 0 ? SearchProviderEnum.GitHub : credential.SearchProvider,
-                credential.ProviderInstance != null ? credential.ProviderInstance.StableId : ProviderInstanceSchema.DefaultGitHubStableId,
+                credential.ProviderKind,
+                credential.InstanceStableId != Guid.Empty
+                    ? credential.InstanceStableId
+                    : DefaultInstanceStableId(credential.ProviderKind),
                 credential.Revision,
                 credential.LeaseId))
-            .ToListAsync(cancellationToken);
+            .ToList();
     }
 
     /// <summary>
@@ -336,6 +411,7 @@ public class ScraperService
             var principal = await ResolveMasterPrincipalAsync(
                 discoveredBy,
                 _cancellationTokenSource.Token);
+            await RefreshProviderInstanceCacheAsync(_cancellationTokenSource.Token);
             var credentials = await LoadAuthorizedCredentialReferencesAsync(
                 principal,
                 _cancellationTokenSource.Token);
@@ -346,19 +422,14 @@ public class ScraperService
                 if (discoveredBy.HasValue && discoveredBy.Value != 0)
                 {
                     await SendTelegramNotificationAsync(discoveredBy.Value, 
-                        "⚠️ <b>Scraper Startup Failed</b>\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\nNo enabled search tokens (GitHub / GitLab) were found for your account.\n\n👉 Please configure at least one token using:\n<code>/add_token &lt;your_token&gt;</code>");
+                        "⚠️ <b>Scraper Startup Failed</b>\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\nNo enabled search tokens (GitHub / GitLab / Sourcegraph / Hugging Face / Azure DevOps) were found for your account.\n\n👉 Please configure at least one token using:\n<code>/add_token &lt;your_token&gt;</code>");
                 }
                 return;
             }
 
-            var githubCredentials = credentials
-                .Where(credential => credential.ProviderKind == SearchProviderEnum.GitHub || (int)credential.ProviderKind == 0)
-                .ToList();
-            var gitlabCredentials = credentials
-                .Where(credential => credential.ProviderKind == SearchProviderEnum.GitLab)
-                .ToList();
-            var githubCursor = new TokenCursor { Index = 0 };
-            var gitlabCursor = new TokenCursor { Index = 0 };
+            var credentialsByKind = BuildCredentialDispatch(credentials);
+            var cursorsByKind = LegacySearchProviderKinds
+                .ToDictionary(kind => kind, _ => new TokenCursor { Index = 0 });
             
             var allQueries = await _dbContext.SearchQueries
                 .Where(q => q.IsEnabled)
@@ -380,8 +451,9 @@ public class ScraperService
                 return;
             }
 
-            _logger?.LogInformation("Starting {Mode} scrape for {Count} queries in group {Group} (GitHub: {GhCount} credentials, GitLab: {GlCount} credentials)...",
-                isDeepSearch ? "DEEP" : "LITE", queriesToRun.Count, selectedGroupName, githubCredentials.Count, gitlabCredentials.Count);
+            _logger?.LogInformation("Starting {Mode} scrape for {Count} queries in group {Group} ({CredentialSummary})...",
+                isDeepSearch ? "DEEP" : "LITE", queriesToRun.Count, selectedGroupName,
+                string.Join(", ", credentialsByKind.Select(pair => $"{pair.Key}: {pair.Value.Count} credential(s)")));
 
             foreach (var query in queriesToRun)
             {
@@ -413,8 +485,10 @@ public class ScraperService
                         }
                     }
 
-                    // Run GitHub and GitLab simultaneously in parallel
-                    await ExecuteParallelScrapeForQueryAsync(githubCredentials, gitlabCredentials, query, githubCursor, gitlabCursor, isDeepSearch, discoveredBy, _cancellationTokenSource.Token);
+                    // Run every configured search provider in parallel. Deep Search
+                    // partitioning remains GitHub-only; other providers always run the
+                    // standard (cursor/offset) path.
+                    await ExecuteParallelScrapeForQueryAsync(credentialsByKind, cursorsByKind, query, isDeepSearch, discoveredBy, _cancellationTokenSource.Token);
                 }
                 finally
                 {
@@ -476,6 +550,7 @@ public class ScraperService
             var principal = await ResolveMasterPrincipalAsync(
                 discoveredBy,
                 _cancellationTokenSource.Token);
+            await RefreshProviderInstanceCacheAsync(_cancellationTokenSource.Token);
             var credentials = await LoadAuthorizedCredentialReferencesAsync(
                 principal,
                 _cancellationTokenSource.Token);
@@ -649,6 +724,7 @@ public class ScraperService
 
         Console.WriteLine("[cyan]Starting scraper...[/]");
 
+        await RefreshProviderInstanceCacheAsync(cancellationToken);
         var credentials = await LoadAuthorizedCredentialReferencesAsync(
             SchedulerPrincipal.System,
             cancellationToken);
@@ -660,14 +736,9 @@ public class ScraperService
         }
 
         Console.WriteLine($"[dim]Loaded {credentials.Count} non-secret credential reference(s).[/]");
-        var githubCredentials = credentials
-            .Where(credential => credential.ProviderKind == SearchProviderEnum.GitHub)
-            .ToList();
-        var gitlabCredentials = credentials
-            .Where(credential => credential.ProviderKind == SearchProviderEnum.GitLab)
-            .ToList();
-        var githubCursor = new TokenCursor { Index = 0 };
-        var gitlabCursor = new TokenCursor { Index = 0 };
+        var credentialsByKind = BuildCredentialDispatch(credentials);
+        var cursorsByKind = LegacySearchProviderKinds
+            .ToDictionary(kind => kind, _ => new TokenCursor { Index = 0 });
 
         while (!_cancellationTokenSource.Token.IsCancellationRequested)
         {
@@ -734,7 +805,7 @@ public class ScraperService
                 {
                     if (_cancellationTokenSource.Token.IsCancellationRequested) break;
 
-                    await ExecuteParallelScrapeForQueryAsync(githubCredentials, gitlabCredentials, query, githubCursor, gitlabCursor, isDeepSearch, discoveredBy, _cancellationTokenSource.Token);
+                    await ExecuteParallelScrapeForQueryAsync(credentialsByKind, cursorsByKind, query, isDeepSearch, discoveredBy, _cancellationTokenSource.Token);
 
                     // Delay between queries (if not the last one)
                     if (query != queriesToRun.Last())
@@ -800,53 +871,62 @@ public class ScraperService
         return "Other";
     }
 
+    private static Dictionary<SearchProviderEnum, IReadOnlyList<CredentialOperationReference>> BuildCredentialDispatch(
+        IReadOnlyList<CredentialOperationReference> credentials)
+    {
+        return credentials
+            .GroupBy(credential => NormalizeProviderKind(credential.ProviderKind))
+            .ToDictionary(
+                group => group.Key,
+                group => (IReadOnlyList<CredentialOperationReference>)group.ToList());
+    }
+
     private async Task ExecuteParallelScrapeForQueryAsync(
-        IReadOnlyList<CredentialOperationReference> githubTokens,
-        IReadOnlyList<CredentialOperationReference> gitlabTokens,
+        IReadOnlyDictionary<SearchProviderEnum, IReadOnlyList<CredentialOperationReference>> credentialsByKind,
+        IReadOnlyDictionary<SearchProviderEnum, TokenCursor> cursorsByKind,
         SearchQuery query,
-        TokenCursor githubCursor,
-        TokenCursor gitlabCursor,
         bool isDeepSearch,
         long? discoveredBy,
         CancellationToken ct)
     {
         var tasks = new List<Task>();
 
-        if (githubTokens.Count > 0)
+        foreach (var pair in credentialsByKind)
         {
+            if (pair.Value.Count == 0)
+            {
+                continue;
+            }
+            if (!cursorsByKind.TryGetValue(pair.Key, out var cursor))
+            {
+                _logger?.LogWarning(
+                    "No token cursor is configured for {ProviderKind}; skipping it for query '{Query}'.",
+                    pair.Key,
+                    query.Query);
+                continue;
+            }
+
+            var providerKind = pair.Key;
+            var tokens = pair.Value;
+            var usesDeepSearch = providerKind == SearchProviderEnum.GitHub && isDeepSearch;
+
             tasks.Add(Task.Run(async () =>
             {
                 try
                 {
-                    if (isDeepSearch)
+                    if (usesDeepSearch)
                     {
-                        await RunDeepSearchAsync(githubTokens, query, githubCursor, discoveredBy);
+                        await RunDeepSearchAsync(tokens, query, cursor, discoveredBy);
                     }
                     else
                     {
-                        await RunScrapingCycleUtilsAsync(githubTokens, query, githubCursor, null, discoveredBy);
+                        await RunScrapingCycleUtilsAsync(tokens, query, cursor, null, discoveredBy);
                     }
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception ex)
                 {
-                    _logger?.LogError(ex, "GitHub parallel scrape failed for query: {Query}", query.Query);
-                }
-            }, ct));
-        }
-
-        if (gitlabTokens.Count > 0)
-        {
-            tasks.Add(Task.Run(async () =>
-            {
-                try
-                {
-                    await RunScrapingCycleUtilsAsync(gitlabTokens, query, gitlabCursor, null, discoveredBy);
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception ex)
-                {
-                    _logger?.LogError(ex, "GitLab parallel scrape failed for query: {Query}", query.Query);
+                    _logger?.LogError(ex, "{ProviderKind} parallel scrape failed for query: {Query}", providerKind, query.Query);
                 }
             }, ct));
         }
@@ -1232,10 +1312,15 @@ public class ScraperService
                 using var material = await _materialAccessService.DecryptGrantedAsync(
                     grant,
                     _cancellationTokenSource!.Token);
+                var providerInstance = await GetProviderInstanceSnapshotAsync(
+                    currentCredential.ProviderInstanceStableId,
+                    _cancellationTokenSource.Token);
                 var operationToken = new SearchProviderToken
                 {
                     StableId = currentCredential.CredentialStableId,
                     SearchProvider = currentCredential.ProviderKind,
+                    ProviderInstanceId = providerInstance?.Id ?? 0,
+                    ProviderInstance = providerInstance,
                     Token = material.Value,
                     IsEnabled = true
                 };
@@ -1683,21 +1768,16 @@ public class ScraperService
             client.Timeout = TimeSpan.FromSeconds(15);
             client.DefaultRequestHeaders.UserAgent.ParseAdd("UnsecuredAPIKeys-Lite/1.1");
 
+            var provider = string.IsNullOrWhiteSpace(repoRef.Provider) ? "GitHub" : repoRef.Provider;
             string? url = null;
 
-            if (repoRef.Provider == "GitLab" || (!string.IsNullOrEmpty(repoRef.ApiContentUrl) && repoRef.ApiContentUrl.Contains("gitlab.com")))
+            if (string.Equals(provider, "GitHub", StringComparison.OrdinalIgnoreCase))
             {
-                client.DefaultRequestHeaders.Add("PRIVATE-TOKEN", token.Token);
-                client.DefaultRequestHeaders.Authorization =
-                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token.Token);
-                url = repoRef.ApiContentUrl;
-            }
-            else
-            {
-                client.DefaultRequestHeaders.Authorization =
-                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token.Token);
+                // GitHub code-search results expose the HTML blob URL in
+                // ApiContentUrl. Fetch the raw file instead so the scanner never
+                // parses rendered HTML for secrets.
+                ApplyProviderCredential(client, provider, token.Token);
 
-                // Build raw content URL from repo info
                 // Format: https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{path}
                 if (!string.IsNullOrEmpty(repoRef.RepoOwner) &&
                     !string.IsNullOrEmpty(repoRef.RepoName) &&
@@ -1707,6 +1787,19 @@ public class ScraperService
                     url = $"https://raw.githubusercontent.com/{repoRef.RepoOwner}/{repoRef.RepoName}/{branch}/{repoRef.FilePath}";
                 }
             }
+            else if (!string.IsNullOrWhiteSpace(repoRef.ApiContentUrl))
+            {
+                // GitLab, Sourcegraph, Hugging Face, and Azure DevOps results all
+                // provide a canonical raw/API content URL for the matched file.
+                ApplyProviderCredential(client, provider, token.Token);
+                url = repoRef.ApiContentUrl;
+            }
+            else
+            {
+                // A non-GitHub provider without a content URL cannot be fetched from
+                // raw.githubusercontent.com; skip rather than silently mis-fetching.
+                return null;
+            }
 
             if (string.IsNullOrEmpty(url))
                 return null;
@@ -1714,7 +1807,12 @@ public class ScraperService
             var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
 
             // Try 'master' if 'main' fails for GitHub
-            if (!response.IsSuccessStatusCode && repoRef.Branch == null && repoRef.Provider != "GitLab")
+            if (!response.IsSuccessStatusCode &&
+                repoRef.Branch == null &&
+                string.Equals(provider, "GitHub", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(repoRef.RepoOwner) &&
+                !string.IsNullOrWhiteSpace(repoRef.RepoName) &&
+                !string.IsNullOrWhiteSpace(repoRef.FilePath))
             {
                 url = $"https://raw.githubusercontent.com/{repoRef.RepoOwner}/{repoRef.RepoName}/master/{repoRef.FilePath}";
                 response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -1747,6 +1845,43 @@ public class ScraperService
         {
             return null;
         }
+    }
+
+    private static void ApplyProviderCredential(HttpClient client, string provider, string credential)
+    {
+        if (string.IsNullOrWhiteSpace(credential))
+        {
+            return;
+        }
+
+        if (string.Equals(provider, "GitLab", StringComparison.OrdinalIgnoreCase))
+        {
+            client.DefaultRequestHeaders.Add("PRIVATE-TOKEN", credential);
+            client.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", credential);
+            return;
+        }
+
+        if (string.Equals(provider, "AzureDevOps", StringComparison.OrdinalIgnoreCase))
+        {
+            // Azure DevOps PATs authenticate through HTTP Basic with an empty username.
+            client.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue(
+                    "Basic",
+                    Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes($":{credential}")));
+            return;
+        }
+
+        if (string.Equals(provider, "Gitea", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(provider, "Forgejo", StringComparison.OrdinalIgnoreCase))
+        {
+            client.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("token", credential);
+            return;
+        }
+
+        client.DefaultRequestHeaders.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", credential);
     }
 
     private static async Task<(string? secretKey, string? sessionToken)> ExtractAwsSecretAndTokenFromContextAsync(string content, string accessKeyId, int matchIndex)

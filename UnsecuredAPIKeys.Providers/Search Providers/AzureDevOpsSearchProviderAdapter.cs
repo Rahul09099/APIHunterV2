@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using UnsecuredAPIKeys.Data.Common;
+using UnsecuredAPIKeys.Data.Models;
 using UnsecuredAPIKeys.Providers._Interfaces;
 
 namespace UnsecuredAPIKeys.Providers.Search_Providers;
@@ -15,13 +16,15 @@ namespace UnsecuredAPIKeys.Providers.Search_Providers;
 /// scoped code search (POST {org}/{project}/_apis/search/codesearchresults?api-version=7.1).
 /// No global-public capability is assumed or exposed.
 /// </summary>
-public sealed class AzureDevOpsSearchProviderAdapter : ISearchProviderAdapter
+public sealed class AzureDevOpsSearchProviderAdapter : ISearchProviderAdapter, ISearchProvider
 {
     private readonly IHttpClientFactory? _httpClientFactory;
     private readonly HttpClient? _directClient;
     private readonly ISearchProviderOutcomeClassifier _classifier;
+    private readonly AzureDevOpsSearchProvider? _legacyProvider;
 
     public SearchProviderEnum ProviderKind => SearchProviderEnum.AzureDevOps;
+    public string ProviderName => "AzureDevOps";
     public string AdapterVersion => "azuredevops-search-v1";
     public SearchProviderCapability DeclaredCapabilities =>
         SearchProviderCapability.CodeSearch |
@@ -42,13 +45,26 @@ public sealed class AzureDevOpsSearchProviderAdapter : ISearchProviderAdapter
     {
         _directClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _classifier = classifier ?? new AzureDevOpsResponseClassifier();
+        _legacyProvider = new AzureDevOpsSearchProvider(httpClient);
     }
     [ActivatorUtilitiesConstructor]
     public AzureDevOpsSearchProviderAdapter(IHttpClientFactory? httpClientFactory, ISearchProviderOutcomeClassifier? classifier = null)
     {
         _httpClientFactory = httpClientFactory;
         _classifier = classifier ?? new AzureDevOpsResponseClassifier();
+        _legacyProvider = httpClientFactory is null
+            ? null
+            : new AzureDevOpsSearchProvider(httpClientFactory.CreateClient("AzureDevOpsLegacySearch"));
     }
+
+    public Task<SearchResponse> SearchAsync(
+        SearchQuery query,
+        SearchProviderToken? token,
+        string? extraQueryParams,
+        int startPage = 1) =>
+        (_legacyProvider ?? throw new InvalidOperationException(
+            "The Azure DevOps adapter was created without an HttpClient factory and cannot run the legacy search bridge."))
+        .SearchAsync(query, token, extraQueryParams, startPage);
 
     private HttpClient CreateClient(ValidatedProviderInstance instance)
     {
