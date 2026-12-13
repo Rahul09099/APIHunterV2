@@ -1349,16 +1349,43 @@ public class TelegramBotService : BackgroundService
         var dbService = scope.ServiceProvider.GetRequiredService<DatabaseService>();
 
         var result = await dbService.AddSearchProviderTokenAsync(dbContext, token, provider, chatId);
+        var warning = await GetProviderConfigurationWarningAsync(dbContext, provider, ct);
 
         var providerName = FormatProviderName(provider);
         var message = result.Created
             ? $"✅ {providerName} credential added successfully (alias <code>{result.Alias}</code>)."
             : $"ℹ️ {providerName} credential already exists (alias <code>{result.Alias}</code>).";
+        if (warning is not null)
+        {
+            message += warning;
+        }
         await _botClient.SendMessage(
             chatId,
             message,
             parseMode: ParseMode.Html,
             cancellationToken: ct);
+    }
+
+    private static async Task<string?> GetProviderConfigurationWarningAsync(
+        DBContext dbContext,
+        SearchProviderEnum provider,
+        CancellationToken ct)
+    {
+        if (provider != SearchProviderEnum.AzureDevOps)
+        {
+            return null;
+        }
+
+        var settings = await dbContext.SearchProviderInstances
+            .AsNoTracking()
+            .Where(instance => instance.ProviderKind == SearchProviderEnum.AzureDevOps)
+            .OrderBy(instance => instance.Id)
+            .Select(instance => instance.SettingsJson)
+            .FirstOrDefaultAsync(ct);
+        return string.IsNullOrWhiteSpace(settings) ||
+               !settings.Contains("Organization", StringComparison.OrdinalIgnoreCase)
+            ? "\n⚠️ Azure DevOps scraping will fail until the instance SettingsJson contains an Organization."
+            : null;
     }
 
     private static string FormatProviderName(SearchProviderEnum provider) => provider switch
@@ -2563,6 +2590,11 @@ public class TelegramBotService : BackgroundService
         var message = result.Created
             ? $"✅ {providerName} credential added for <b>{System.Net.WebUtility.HtmlEncode(nameStr)}</b> (alias <code>{result.Alias}</code>)."
             : $"ℹ️ That {providerName} credential already exists (alias <code>{result.Alias}</code>).";
+        var warning = await GetProviderConfigurationWarningAsync(dbContext, provider, ct);
+        if (warning is not null)
+        {
+            message += warning;
+        }
         await _botClient.SendMessage(
             chatId,
             message,
