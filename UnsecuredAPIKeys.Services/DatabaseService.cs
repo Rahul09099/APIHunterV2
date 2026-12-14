@@ -490,6 +490,11 @@ public class DatabaseService
              WHERE "CreatedUtc" = '1970-01-01 00:00:00'
                 OR "UpdatedUtc" = '1970-01-01 00:00:00';
 
+            -- Legacy plaintext uniqueness. Protected rows keep an empty Token column and
+            -- are deduplicated by the fingerprint index below, so the old unique index
+            -- would reject every protected credential after the first one.
+            DROP INDEX IF EXISTS "IX_SearchProviderTokens_Token";
+
             CREATE UNIQUE INDEX IF NOT EXISTS "UX_SearchProviderTokens_StableId"
                 ON "SearchProviderTokens" ("StableId");
             CREATE UNIQUE INDEX IF NOT EXISTS "UX_SearchProviderTokens_ProviderInstance_Fingerprint"
@@ -996,6 +1001,11 @@ public class DatabaseService
                SET "DisabledReason" = NULL,
                    "DisabledAtUtc" = NULL
              WHERE "IsEnabled";
+
+            -- Legacy plaintext uniqueness. Protected rows keep an empty Token column and
+            -- are deduplicated by the fingerprint index below, so the old unique index
+            -- would reject every protected credential after the first one.
+            DROP INDEX IF EXISTS "IX_SearchProviderTokens_Token";
 
             CREATE UNIQUE INDEX IF NOT EXISTS "UX_SearchProviderTokens_StableId"
                 ON "SearchProviderTokens" ("StableId");
