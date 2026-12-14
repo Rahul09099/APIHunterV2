@@ -2034,11 +2034,37 @@ public class DatabaseService
         {
             Console.WriteLine("[DB] Purging junk repo references for invalid API keys...");
 
-            // 1. Delete all RepoReferences associated with invalid keys (reclaims 90%+ disk space)
-            int deletedRefs = await context.RepoReferences
-                .Where(r => context.APIKeys
-                    .Any(k => k.Id == r.APIKeyId && k.Status == ApiStatusEnum.Invalid))
-                .ExecuteDeleteAsync();
+            // 1. Delete all RepoReferences associated with invalid keys (reclaims 90%+ disk space).
+            // The correlated EF delete plans as a hash join that sequentially scans the full
+            // APIKeys table (millions of wide rows) on every startup, exceeding the command
+            // timeout and blocking readiness. On PostgreSQL, force a nested-loop plan so the
+            // small RepoReferences table drives index probes into APIKeys.
+            int deletedRefs;
+            if (context.Database.IsNpgsql())
+            {
+                // Keep the narrow partial index available so the forced nested-loop plan below
+                // stays efficient even on deployments that never received the manual index.
+                await context.Database.ExecuteSqlRawAsync(
+                    "CREATE INDEX IF NOT EXISTS ix_apikeys_invalid_id ON \"APIKeys\" (\"Id\") WHERE \"Status\" = 0");
+                await using var transaction = await context.Database.BeginTransactionAsync();
+                await context.Database.ExecuteSqlRawAsync("SET LOCAL enable_hashjoin = off");
+                await context.Database.ExecuteSqlRawAsync("SET LOCAL enable_mergejoin = off");
+                deletedRefs = await context.Database.ExecuteSqlRawAsync(
+                    """
+                    DELETE FROM "RepoReferences" AS r
+                    WHERE EXISTS (
+                        SELECT 1 FROM "APIKeys" AS a
+                        WHERE a."Id" = r."APIKeyId" AND a."Status" = 0);
+                    """);
+                await transaction.CommitAsync();
+            }
+            else
+            {
+                deletedRefs = await context.RepoReferences
+                    .Where(r => context.APIKeys
+                        .Any(k => k.Id == r.APIKeyId && k.Status == ApiStatusEnum.Invalid))
+                    .ExecuteDeleteAsync();
+            }
 
             // 2. Strip heavy text payloads from invalid keys, keeping the slim row for deduplication
             await context.APIKeys
