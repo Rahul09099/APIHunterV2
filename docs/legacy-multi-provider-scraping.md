@@ -77,6 +77,10 @@ are created through the durable platform.
 - New provider credentials must be created with a valid `ProviderInstanceId`; the
   loader falls back to the schema default stable id only for legacy rows that predate
   the instance table.
+- Credential protection, fingerprinting, and readiness accept every supported
+  `SearchProviderEnum` kind (not just GitHub/GitLab). Do not reintroduce
+  GitHub/GitLab-only identity checks; they make `/add_token` fail with
+  "Credential fingerprint identity is invalid" for the other providers.
 - Sourcegraph file content is fetched from `https://sourcegraph.com/{repo}@{rev}/-/raw/{path}`.
   The revision must be addressed with `@rev`; `/-/raw/{rev}/{path}` returns 404.
 - Query checkpoint writes use a short-lived `DbContext` per provider task. The shared
