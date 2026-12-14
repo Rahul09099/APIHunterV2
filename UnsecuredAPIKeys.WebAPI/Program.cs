@@ -246,6 +246,27 @@ using (var scope = app.Services.CreateScope())
         var grantBackfill = scope.ServiceProvider.GetRequiredService<CredentialGrantBackfillService>();
         await grantBackfill.BackfillAsync();
 
+        // Complete the plaintext-to-protected migration before duplicate reconciliation.
+        // Reconciliation requires every credential in the active set to hold a protected
+        // envelope; a mixed state during the migration window would otherwise fail startup
+        // closed even though legacy plaintext reads are explicitly allowed.
+        var migrationGuard = scope.ServiceProvider.GetRequiredService<CredentialStorageMigrationGuard>();
+        var protectionService = scope.ServiceProvider.GetRequiredService<CredentialProtectionService>();
+        var fingerprintService = scope.ServiceProvider.GetRequiredService<CredentialFingerprintService>();
+        if (migrationGuard.CanReadLegacyPlaintext &&
+            protectionService.IsConfigured &&
+            fingerprintService.IsConfigured)
+        {
+            var protectedCount = await scope.ServiceProvider
+                .GetRequiredService<CredentialPlaintextMigrationService>()
+                .ProtectLegacyCredentialsAsync();
+            if (protectedCount > 0)
+            {
+                Console.WriteLine(
+                    $"[READY] Protected {protectedCount} legacy credential(s) before reconciliation.");
+            }
+        }
+
         // Default-instance linking is completed by database initialization. Environment
         // imports are protected writes, and explicit grants are backfilled before duplicate
         // identities are reconciled under the common mutation gate.
@@ -253,7 +274,6 @@ using (var scope = app.Services.CreateScope())
             .GetRequiredService<CredentialDuplicateReconciliationService>()
             .ReconcileAsync();
 
-        var migrationGuard = scope.ServiceProvider.GetRequiredService<CredentialStorageMigrationGuard>();
         if (migrationGuard.CanVerifyProtectedReadsOnStartup)
         {
             var migrationService = scope.ServiceProvider.GetRequiredService<CredentialPlaintextMigrationService>();
