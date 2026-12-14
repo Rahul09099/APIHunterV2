@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Configuration;
+using UnsecuredAPIKeys.Data;
 using UnsecuredAPIKeys.Data.Common;
 
 namespace UnsecuredAPIKeys.Services;
@@ -172,7 +173,7 @@ public sealed class CredentialProtectionService
     {
         if (context.CredentialStableId == Guid.Empty ||
             context.ProviderInstanceStableId == Guid.Empty ||
-            context.ProviderKind is not SearchProviderEnum.GitHub and not SearchProviderEnum.GitLab)
+            !ProviderInstanceSchema.IsSupportedProviderKind(context.ProviderKind))
         {
             throw new CredentialProtectionException("Credential protection identity is invalid.");
         }
@@ -249,7 +250,7 @@ public sealed class CredentialFingerprintService
     {
         if (context.CredentialStableId == Guid.Empty ||
             context.ProviderInstanceStableId == Guid.Empty ||
-            context.ProviderKind is not SearchProviderEnum.GitHub and not SearchProviderEnum.GitLab)
+            !ProviderInstanceSchema.IsSupportedProviderKind(context.ProviderKind))
         {
             throw new CredentialProtectionException("Credential fingerprint identity is invalid.");
         }

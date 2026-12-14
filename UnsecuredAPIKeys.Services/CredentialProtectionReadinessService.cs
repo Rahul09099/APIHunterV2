@@ -129,7 +129,7 @@ public sealed class CredentialProtectionReadinessService(
                 credential.ProviderInstanceStableId == Guid.Empty ||
                 !credential.ProviderInstanceEnabled ||
                 credential.IsArchived ||
-                credential.ProviderKind is not SearchProviderEnum.GitHub and not SearchProviderEnum.GitLab)
+                !ProviderInstanceSchema.IsSupportedProviderKind(credential.ProviderKind))
             {
                 failures.Add($"Enabled credential {credential.StableId:D} has invalid durable state.");
                 usableReady = false;

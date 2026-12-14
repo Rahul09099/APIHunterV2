@@ -1,3 +1,5 @@
+using UnsecuredAPIKeys.Data.Common;
+
 namespace UnsecuredAPIKeys.Data;
 
 /// <summary>
@@ -28,4 +30,15 @@ public static class ProviderInstanceSchema
 
     public static readonly Guid DefaultAzureDevOpsStableId =
         Guid.Parse("c3d4e5f6-3333-4a4c-8cf0-0c6cb18f8b33");
+
+    /// <summary>
+    /// True when the value identifies a real search-provider credential identity.
+    /// Credential protection, fingerprinting, and readiness must accept every supported
+    /// provider kind — the original GitHub/GitLab-only check silently rejected
+    /// Sourcegraph, Hugging Face, Azure DevOps, Gitea, and Forgejo credentials.
+    /// </summary>
+    public static bool IsSupportedProviderKind(SearchProviderEnum providerKind) =>
+        providerKind != SearchProviderEnum.Unknown &&
+        Enum.IsDefined(providerKind);
 }
+
