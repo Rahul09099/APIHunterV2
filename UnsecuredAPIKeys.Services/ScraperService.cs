@@ -10,6 +10,7 @@ using UnsecuredAPIKeys.Data.DTOs;
 using UnsecuredAPIKeys.Data.Models;
 using UnsecuredAPIKeys.Providers;
 using UnsecuredAPIKeys.Providers._Interfaces;
+using UnsecuredAPIKeys.Providers.Catalog;
 
 namespace UnsecuredAPIKeys.Services;
 
@@ -447,6 +448,18 @@ public class ScraperService
                 .Where(q => InferProviderFromQuery(q.Query) == selectedGroupName)
                 .ToList();
 
+            // The models.dev catalog contributes hundreds of env-var queries. Sweep
+            // them in bounded batches ordered by LastSearchUTC (the query above is
+            // already ordered that way), so one click cannot exhaust rate limits and
+            // repeated runs rotate through the rest of the catalog.
+            const int maxQueriesPerRun = 40;
+            var groupQueryCount = queriesToRun.Count;
+            var truncated = queriesToRun.Count > maxQueriesPerRun;
+            if (truncated)
+            {
+                queriesToRun = queriesToRun.Take(maxQueriesPerRun).ToList();
+            }
+
             if (queriesToRun.Count == 0)
             {
                 _logger?.LogWarning("No queries found for group: {GroupName}", selectedGroupName);
@@ -459,7 +472,9 @@ public class ScraperService
             }
 
             _logger?.LogInformation("Starting {Mode} scrape for {Count} queries in group {Group} ({CredentialSummary})...",
-                isDeepSearch ? "DEEP" : "LITE", queriesToRun.Count, selectedGroupName,
+                isDeepSearch ? "DEEP" : "LITE",
+                truncated ? $"{queriesToRun.Count}/{groupQueryCount}" : queriesToRun.Count.ToString(),
+                selectedGroupName,
                 string.Join(", ", credentialsByKind.Select(pair => $"{pair.Key}: {pair.Value.Count} credential(s)")));
 
             foreach (var query in queriesToRun)
@@ -841,6 +856,11 @@ public class ScraperService
 
     private string InferProviderFromQuery(string query)
     {
+        // Exact env-var matches for generated catalog providers win over the
+        // substring heuristics below: e.g. NANO_GPT_API_KEY contains "gpt" and
+        // INCO_API_KEY contains "co_api", which would otherwise be misgrouped.
+        if (ApiCatalog.TryResolveEnvQuery(query, out _)) return "Catalog AI Providers";
+
         var q = query.ToLower();
         // Check specific prefixes BEFORE generic sk- to avoid misclassification
         if (q.Contains("sk-ant") || q.Contains("anthropic") || q.Contains("claude")) return "Anthropic";
@@ -875,6 +895,7 @@ public class ScraperService
         if (q.Contains("goog1") || q.Contains("hmac_access_key")) return "Google Cloud HMAC";
         if (q.Contains("sarvam") || q.Contains("shravam")) return "Sarvam AI";
         if (q.Contains("unsplash")) return "Unsplash";
+
         return "Other";
     }
 

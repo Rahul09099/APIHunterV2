@@ -71,7 +71,18 @@ public sealed class WorkerSecretExtractor
 
             foreach (var match in matches.Cast<Match>())
             {
+                // Mirror ScraperService: context-anchored patterns capture the key in
+                // group 1, so the env-var assignment text is never stored as a secret.
                 var value = match.Value.Trim();
+                if (provider.ApiType != ApiTypeEnum.ServerCredential && match.Groups.Count > 1)
+                {
+                    var captured = match.Groups[1].Value.Trim();
+                    if (captured.Length > 0)
+                    {
+                        value = captured;
+                    }
+                }
+
                 if (value.Length == 0 || !seen.Add(value))
                 {
                     continue;

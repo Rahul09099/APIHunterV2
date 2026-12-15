@@ -10,6 +10,7 @@ using UnsecuredAPIKeys.Data;
 using UnsecuredAPIKeys.Data.Models;
 using UnsecuredAPIKeys.Data.Common;
 using UnsecuredAPIKeys.Providers;
+using UnsecuredAPIKeys.Providers.Catalog;
 using System.Text;
 using System.Net.Http;
 using Microsoft.EntityFrameworkCore;
@@ -925,15 +926,27 @@ public class TelegramBotService : BackgroundService
         {
             sb.AppendLine();
             sb.AppendLine($"<b>【 {System.Net.WebUtility.HtmlEncode(category.Value.CategoryName.ToUpper())} 】</b>");
-            foreach (var type in category.Value.ApiTypes.OrderByDescending(t => t.KeyCount))
+
+            // The models.dev catalog adds hundreds of provider types. Render only
+            // the busiest ones so the message stays inside Telegram's 4096-char cap.
+            const int maxRowsPerCategory = 10;
+            var activeTypes = category.Value.ApiTypes
+                .Where(t => t.KeyCount > 0)
+                .OrderByDescending(t => t.KeyCount)
+                .ToList();
+
+            foreach (var type in activeTypes.Take(maxRowsPerCategory))
             {
-                if (type.KeyCount == 0) continue;
-                
-                string icon = type.ApiTypeName.Contains("OpenAI") ? "🤖" : 
+                string icon = type.ApiTypeName.Contains("OpenAI") ? "🤖" :
                              type.ApiTypeName.Contains("Google") ? "☁️" :
                              type.ApiTypeName.Contains("Anthropic") ? "🧠" : "✨";
-                             
+
                 sb.AppendLine($"{icon} {System.Net.WebUtility.HtmlEncode(type.ApiTypeName)}: <code>{type.KeyCount}</code>");
+            }
+
+            if (activeTypes.Count > maxRowsPerCategory)
+            {
+                sb.AppendLine($"<i>… and {activeTypes.Count - maxRowsPerCategory} more providers in this category</i>");
             }
         }
         
@@ -1216,12 +1229,22 @@ public class TelegramBotService : BackgroundService
     private async Task HandleListApiTypesCommand(long chatId, CancellationToken ct)
     {
         var types = Enum.GetValues<ApiTypeEnum>().Where(t => t != ApiTypeEnum.Unknown).ToList();
+        var catalogTypes = types.Where(ApiCatalog.IsCatalogProvider).ToList();
         var sb = new StringBuilder();
         sb.AppendLine("<b>📋 Supported API Types:</b>");
-        foreach (var type in types.OrderBy(t => t.ToString()))
+        foreach (var type in types.Where(t => !ApiCatalog.IsCatalogProvider(t)).OrderBy(t => t.ToString()))
         {
             sb.AppendLine($"- {type}");
         }
+
+        if (catalogTypes.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"<b>🌐 Catalog AI Providers:</b> {catalogTypes.Count} providers generated from models.dev");
+            sb.AppendLine("<i>Examples: Nvidia, Moonshot/Kimi, MiniMax, Z.AI, Alibaba DashScope, SambaNova, Nebius, SiliconFlow.</i>");
+            sb.AppendLine("<i>Run them with the \"Catalog AI Providers\" scraper group.</i>");
+        }
+
         await _botClient.SendMessage(chatId, sb.ToString(), parseMode: ParseMode.Html, cancellationToken: ct);
     }
 

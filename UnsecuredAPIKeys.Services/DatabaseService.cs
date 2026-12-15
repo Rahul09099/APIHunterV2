@@ -5,6 +5,7 @@ using UnsecuredAPIKeys.Data;
 using UnsecuredAPIKeys.Data.Common;
 using UnsecuredAPIKeys.Data.Models;
 using UnsecuredAPIKeys.Providers;
+using UnsecuredAPIKeys.Providers.Catalog;
 
 namespace UnsecuredAPIKeys.Services;
 
@@ -1729,7 +1730,7 @@ public class DatabaseService
     private async Task SeedDefaultDataAsync(DBContext dbContext)
     {
         // Seed default search queries
-        var defaultQueries = new[]
+        var defaultQueries = new List<string>
         {
             // OpenAI patterns
             "sk-proj-",
@@ -1840,6 +1841,11 @@ public class DatabaseService
             "extension:env",
         };
 
+        // Catalog-wide coverage: one targeted GitHub query per documented env var.
+        // These are grouped under "Catalog AI Providers" in the Telegram UI so the
+        // long tail can be run independently of the hand-curated queries above.
+        defaultQueries.AddRange(ApiCatalog.SeedQueries);
+
         bool addedAny = false;
         var existingQueries = await dbContext.SearchQueries.Select(q => q.Query).ToListAsync();
         var existingSet = new HashSet<string>(existingQueries);
@@ -1935,7 +1941,7 @@ public class DatabaseService
                 ApiTypes = typeGroup.Select(t => new ApiTypeStats
                 {
                     ApiType = t.Type,
-                    ApiTypeName = t.Type.ToString(),
+                    ApiTypeName = ApiCatalog.GetDisplayName(t.Type),
                     KeyCount = t.Count
                 }).OrderByDescending(t => t.KeyCount).ToList()
             };
@@ -2134,6 +2140,12 @@ public class DatabaseService
 
     public static ApiCategoryEnum GetCategoryForApiType(ApiTypeEnum apiType)
     {
+        // Generated models.dev catalog providers are all AI & LLM services.
+        if (ApiCatalog.IsCatalogProvider(apiType))
+        {
+            return ApiCategoryEnum.AIAndLLM;
+        }
+
         return apiType switch
         {
             ApiTypeEnum.OpenAI or ApiTypeEnum.AnthropicClaude or ApiTypeEnum.GoogleAI or
