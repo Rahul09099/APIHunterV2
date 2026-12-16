@@ -19,9 +19,11 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
         public override IEnumerable<string> RegexPatterns =>
         [
-            @"sk-[A-Za-z0-9]{32,}",  // DeepSeek uses sk- prefix
-            @"deepseek[_-]?[A-Za-z0-9]{32,}",
-            @"DEEPSEEK_API_KEY"
+            // DeepSeek keys appear to be sk- + lowercase hex (avoid capturing OpenAI/Anthropic)
+            @"sk-[a-f0-9]{12,64}",
+            // Env-var anchored pattern (prevents bare key collision)
+            @"(?i)\bDEEPSEEK[_-]?API[_-]?KEY\b[^\r\n]{0,20}?[=:][^\r\n]{0,10}?[""']?(sk-[A-Za-z0-9]{32,})",
+            @"(?i)\bdeepseek[_-]?[A-Za-z0-9]{32,}\b"
         ];
 
         public DeepSeekProvider() : base() { }

@@ -854,8 +854,13 @@ public class TelegramBotService : BackgroundService
         // 2. Key Statistics (Bottom)
         sb.AppendLine($"<b>Total Keys:</b> <code>{stats.TotalKeys}</code>");
         sb.AppendLine($"<b>🟢 Valid:</b> <code>{stats.ValidKeys}</code>");
+        sb.AppendLine($"<b>🟡 Valid (No Credits):</b> <code>{stats.ValidNoCreditsKeys}</code>");
         sb.AppendLine($"<b>🔴 Invalid:</b> <code>{stats.InvalidKeys}</code>");
         sb.AppendLine($"<b>⏳ Hidden:</b> <code>{stats.UnverifiedKeys}</code>");
+        if (stats.ErrorKeys > 0)
+        {
+            sb.AppendLine($"<b>⚠️ Error:</b> <code>{stats.ErrorKeys}</code>");
+        }
         sb.AppendLine();
 
         sb.AppendLine($"<b>🔑 Tokens:</b> <code>{stats.GitHubTokensCount} active</code>");

@@ -16,11 +16,11 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
         public override IEnumerable<string> RegexPatterns =>
         [
-            @"sk-[A-Za-z0-9\-]{20,}",
+            @"sk-(?!ant-)[A-Za-z0-9\-]{20,}",  // Exclude sk-ant-* (Anthropic keys)
             @"sk-proj-[A-Za-z0-9\-]{20,}",
             @"sk-svcacct-[A-Za-z0-9\-]{20,}",
             @"sk-[A-Za-z0-9]{48}",
-            @"Bearer sk-[A-Za-z0-9\-]{20,}"
+            @"Bearer sk-(?!ant-)[A-Za-z0-9\-]{20,}"  // Exclude sk-ant-* in Bearer format
         ];
 
         public OpenAIProvider() : base() { }

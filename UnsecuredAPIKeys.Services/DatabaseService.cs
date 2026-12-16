@@ -1927,6 +1927,7 @@ public class DatabaseService
             InvalidKeys = statusCounts.FirstOrDefault(c => c.Status == ApiStatusEnum.Invalid)?.Count ?? 0,
             UnverifiedKeys = statusCounts.FirstOrDefault(c => c.Status == ApiStatusEnum.Unverified)?.Count ?? 0,
             ValidNoCreditsKeys = statusCounts.FirstOrDefault(c => c.Status == ApiStatusEnum.ValidNoCredits)?.Count ?? 0,
+            ErrorKeys = statusCounts.FirstOrDefault(c => c.Status == ApiStatusEnum.Error)?.Count ?? 0,
             GitHubTokensCount = await dbContext.SearchProviderTokens
                 .CountAsync(t => t.IsEnabled && t.SearchProvider == SearchProviderEnum.GitHub),
             Categories = new Dictionary<ApiCategoryEnum, CategoryStats>()
@@ -2756,6 +2757,7 @@ public class CategorizedStatistics
     public int InvalidKeys { get; set; }
     public int UnverifiedKeys { get; set; }
     public int ValidNoCreditsKeys { get; set; }
+    public int ErrorKeys { get; set; }
     public int GitHubTokensCount { get; set; }
     public long DatabaseSizeBytes { get; set; }
     public Dictionary<ApiCategoryEnum, CategoryStats> Categories { get; set; } = new();
