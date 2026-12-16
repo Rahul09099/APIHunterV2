@@ -57,7 +57,8 @@ public class VerifierController : ControllerBase
         [FromQuery] string? apiTypes = null,
         [FromQuery] bool reverify = false,
         [FromQuery] bool includeInvalid = false,
-        [FromQuery] DateTime? sweepBefore = null)
+        [FromQuery] DateTime? sweepBefore = null,
+        [FromQuery] bool skipLegacy = false)
     {
         if (!await IsAdministratorAsync(nodeToken, accessToken))
             return Unauthorized(new { message = "Admin access required" });
@@ -96,7 +97,8 @@ public class VerifierController : ControllerBase
                 selectedTypes,
                 reverify,
                 includeInvalid: includeInvalid,
-                invalidSweepCutoff: sweepCutoff);
+                invalidSweepCutoff: sweepCutoff,
+                skipLegacyProviders: skipLegacy);
             await verifier.RunAsync(cancellationToken);
         });
 
@@ -109,6 +111,7 @@ public class VerifierController : ControllerBase
             jobId = jobId,
             apiTypes = typesList,
             includeInvalid,
+            skipLegacy,
             sweepCutoffUtc = sweepCutoff,
             status = "Running"
         });

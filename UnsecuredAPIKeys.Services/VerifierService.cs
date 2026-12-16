@@ -61,12 +61,14 @@ public class VerifierService(
     bool reVerifyOnly = false,
     ILogger<VerifierService>? logger = null,
     bool includeInvalid = false,
-    DateTime? invalidSweepCutoff = null)
+    DateTime? invalidSweepCutoff = null,
+    bool skipLegacyProviders = false)
 {
     private readonly IReadOnlyList<IApiKeyProvider> _providers = ApiProviderRegistry.VerifierProviders;
     private readonly HashSet<ApiTypeEnum>? _selectedApiTypes = selectedApiTypes;
     private readonly bool _includeInvalid = includeInvalid;
     private readonly DateTime? _invalidSweepCutoff = invalidSweepCutoff;
+    private readonly bool _skipLegacyProviders = skipLegacyProviders;
 
     // Providers whose old patterns matched bare 32/40-char tokens. Their rows are
     // mostly hashes and fragments, so the sweep handles them after every
@@ -330,6 +332,11 @@ public class VerifierService(
         var query = dbContext.APIKeys.Where(k =>
             k.Status == ApiStatusEnum.Invalid &&
             (k.LastCheckedUTC == null || k.LastCheckedUTC < cutoff));
+
+        if (_skipLegacyProviders)
+        {
+            query = query.Where(k => !LegacyBarePatternProviders.Contains(k.ApiType));
+        }
 
         if (_selectedApiTypes != null && _selectedApiTypes.Count > 0)
         {

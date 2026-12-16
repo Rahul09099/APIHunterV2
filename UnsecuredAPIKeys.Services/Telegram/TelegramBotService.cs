@@ -711,6 +711,7 @@ public class TelegramBotService : BackgroundService
         help.AppendLine("✅ <b>Verifier</b>");
         help.AppendLine("├ /start_verifier [types] - Start verifier");
         help.AppendLine("├ /reverify_invalid [types] - Re-check Invalid keys");
+        help.AppendLine("├   add --skip-legacy to skip Cohere/ElevenLabs/PiAPI/Weather");
         help.AppendLine("├ /invalid_sweep_status - Invalid sweep coverage");
         help.AppendLine("├ /stop_verifier &lt;id&gt; - Stop a job");
         help.AppendLine("├ /verifier_jobs - List verifier jobs");
@@ -1172,11 +1173,13 @@ public class TelegramBotService : BackgroundService
     private async Task HandleReVerifyInvalidCommand(long chatId, string args, CancellationToken ct)
     {
         HashSet<ApiTypeEnum>? selectedTypes = null;
+        var skipLegacy = args.Contains("--skip-legacy", StringComparison.OrdinalIgnoreCase);
+        var cleanedArgs = args.Replace("--skip-legacy", "", StringComparison.OrdinalIgnoreCase);
 
-        if (!string.IsNullOrWhiteSpace(args))
+        if (!string.IsNullOrWhiteSpace(cleanedArgs))
         {
             var set = new HashSet<ApiTypeEnum>();
-            foreach (var typeName in args.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var typeName in cleanedArgs.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 if (Enum.TryParse<ApiTypeEnum>(typeName.Trim(), true, out var apiType))
                     set.Add(apiType);
@@ -1207,7 +1210,8 @@ public class TelegramBotService : BackgroundService
                 selectedTypes,
                 reVerifyOnly: false,
                 includeInvalid: true,
-                invalidSweepCutoff: cutoff);
+                invalidSweepCutoff: cutoff,
+                skipLegacyProviders: skipLegacy);
             await verifier.RunAsync(cancellationToken);
         }, chatId);
 
@@ -1216,6 +1220,7 @@ public class TelegramBotService : BackgroundService
         sb.AppendLine("?? <b>INVALID-KEY SWEEP STARTED</b>");
         sb.AppendLine("??????????????????");
         sb.AppendLine($"?? <b>Scope:</b> <code>{System.Net.WebUtility.HtmlEncode(scopeText)}</code>");
+        sb.AppendLine($"?? <b>Legacy rows skipped:</b> <code>{(skipLegacy ? "yes" : "no")}</code>");
         sb.AppendLine($"?? <b>Cutoff:</b> <code>{cutoff:u}</code>");
         sb.AppendLine($"?? <b>Job:</b> <code>{System.Net.WebUtility.HtmlEncode(jobId)}</code>");
         sb.AppendLine();
