@@ -59,10 +59,14 @@ public class VerifierService(
     IHttpClientFactory httpClientFactory,
     HashSet<ApiTypeEnum>? selectedApiTypes = null,
     bool reVerifyOnly = false,
-    ILogger<VerifierService>? logger = null)
+    ILogger<VerifierService>? logger = null,
+    bool includeInvalid = false,
+    DateTime? invalidSweepCutoff = null)
 {
     private readonly IReadOnlyList<IApiKeyProvider> _providers = ApiProviderRegistry.VerifierProviders;
     private readonly HashSet<ApiTypeEnum>? _selectedApiTypes = selectedApiTypes;
+    private readonly bool _includeInvalid = includeInvalid;
+    private readonly DateTime? _invalidSweepCutoff = invalidSweepCutoff;
     private CancellationTokenSource? _cancellationTokenSource;
 
     private int _validCount;
@@ -177,7 +181,13 @@ public class VerifierService(
         }
 
         int processed;
-        if (reVerifyOnly)
+        if (_includeInvalid)
+        {
+            // Explicit invalid-key sweep: only rows that were previously marked
+            // Invalid and have not been re-checked since the sweep cutoff.
+            processed = await VerifyHistoricalInvalidKeysAsync();
+        }
+        else if (reVerifyOnly)
         {
             // Explicit re-verify mode: re-check every valid key not already
             // touched in this run.
@@ -289,6 +299,84 @@ public class VerifierService(
             });
 
         return keysToReVerify.Count;
+    }
+
+    /// <summary>
+    /// Re-checks keys that were previously marked Invalid. Invalid rows are
+    /// normally excluded from every verification path; this sweep gives each
+    /// row one more attempt under the current claimant logic.
+    ///
+    /// The fixed cutoff makes the sweep resumable and auditable: every row that
+    /// is processed gets LastCheckedUTC >= cutoff, so it is never selected again
+    /// in the same sweep. Restarting with a fresh cutoff continues where the
+    /// previous run stopped. Junk rows (env names, placeholders) are rejected by
+    /// the guards without any provider call.
+    /// </summary>
+    private async Task<int> VerifyHistoricalInvalidKeysAsync()
+    {
+        var cutoff = _invalidSweepCutoff ?? _serviceStartTime;
+
+        var query = dbContext.APIKeys.Where(k =>
+            k.Status == ApiStatusEnum.Invalid &&
+            (k.LastCheckedUTC == null || k.LastCheckedUTC < cutoff));
+
+        if (_selectedApiTypes != null && _selectedApiTypes.Count > 0)
+        {
+            query = query.Where(k => _selectedApiTypes.Contains(k.ApiType));
+        }
+
+        var keysToSweep = await query
+            .OrderBy(k => k.LastCheckedUTC)
+            .ThenBy(k => k.Id)
+            .Take(LiteLimits.INVALID_SWEEP_BATCH_SIZE)
+            .ToListAsync(_cancellationTokenSource!.Token);
+
+        if (keysToSweep.Count == 0)
+        {
+            Console.WriteLine($"[green]Invalid sweep complete: no rows older than {cutoff:u} remain.[/]");
+            return 0;
+        }
+
+        Console.WriteLine($"[dim]Invalid sweep: re-checking {keysToSweep.Count} rows (cutoff {cutoff:u})...[/]");
+
+        var recovered = 0;
+        await AnsiConsole.Progress().StartAsync(async ctx =>
+        {
+            var task = ctx.AddTask("[green]Re-checking invalid keys[/]", maxValue: keysToSweep.Count);
+
+            await Parallel.ForEachAsync(keysToSweep, new ParallelOptions
+            {
+                MaxDegreeOfParallelism = LiteLimits.INVALID_SWEEP_CONCURRENCY,
+                CancellationToken = _cancellationTokenSource.Token
+            }, async (key, ct) =>
+            {
+                try
+                {
+                    await using var localDb = await dbContextFactory.CreateDbContextAsync(ct);
+                    var localKey = await localDb.APIKeys.FindAsync(new object[] { key.Id }, ct);
+                    if (localKey != null)
+                    {
+                        if (await VerifyKeyAsync(localDb, localKey))
+                            Interlocked.Increment(ref recovered);
+                        await localDb.SaveChangesAsync(ct);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogWarning(ex, "Failed to re-check invalid key {KeyId}", key.Id);
+                }
+                finally
+                {
+                    task.Increment(1);
+                }
+            });
+        });
+
+        Console.WriteLine(recovered > 0
+            ? $"[green]Invalid sweep recovered {recovered} key(s) in this batch.[/]"
+            : "[dim]Invalid sweep: no valid keys in this batch.[/]");
+
+        return keysToSweep.Count;
     }
 
     private async Task<int> VerifyNewKeysAsync(int neededCount)

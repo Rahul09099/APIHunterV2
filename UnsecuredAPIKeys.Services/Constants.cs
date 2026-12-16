@@ -46,6 +46,19 @@ public static class LiteLimits
     public const int REVERIFY_STALE_MINUTES = 90;
 
     /// <summary>
+    /// Number of Invalid keys re-checked per sweep cycle. Invalid rows are
+    /// normally never selected again; this mode gives them one more attempt
+    /// under the current claimant logic.
+    /// </summary>
+    public const int INVALID_SWEEP_BATCH_SIZE = 500;
+
+    /// <summary>
+    /// Parallel keys in an invalid sweep. Per-provider semaphores still apply,
+    /// so this bounds work across providers without hammering any one of them.
+    /// </summary>
+    public const int INVALID_SWEEP_CONCURRENCY = 6;
+
+    /// <summary>
     /// How long a key that could not be verified (HTTP 429/5xx, suspended project, network
     /// error) is left alone before the verifier retries it. Prevents tight retry loops.
     /// </summary>

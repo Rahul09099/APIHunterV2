@@ -95,6 +95,8 @@ public class TelegramBotService : BackgroundService
                     new BotCommand { Command = "stats", Description = "Statistics" },
                     new BotCommand { Command = "start_scraper", Description = "Start Scraper" },
                     new BotCommand { Command = "start_verifier", Description = "Start Verifier" },
+                    new BotCommand { Command = "reverify_invalid", Description = "Re-check Invalid Keys" },
+                    new BotCommand { Command = "invalid_sweep_status", Description = "Sweep Coverage" },
                     new BotCommand { Command = "valid_keys", Description = "Valid Keys" },
                     new BotCommand { Command = "export", Description = "Export Data" },
                     new BotCommand { Command = "help", Description = "Show Commands" }
@@ -257,6 +259,12 @@ public class TelegramBotService : BackgroundService
                     break;
                 case "/start_verifier":
                     await HandleStartVerifierCommand(chatId, args, cancellationToken);
+                    break;
+                case "/reverify_invalid":
+                    if (isAdmin) await HandleReVerifyInvalidCommand(chatId, args, cancellationToken);
+                    break;
+                case "/invalid_sweep_status":
+                    if (isAdmin) await HandleInvalidSweepStatusCommand(chatId, cancellationToken);
                     break;
                 case "/stop_verifier":
                     await HandleStopJobCommand(chatId, args, "Verifier", isAdmin, cancellationToken);
@@ -702,6 +710,8 @@ public class TelegramBotService : BackgroundService
         help.AppendLine();
         help.AppendLine("✅ <b>Verifier</b>");
         help.AppendLine("├ /start_verifier [types] - Start verifier");
+        help.AppendLine("├ /reverify_invalid [types] - Re-check Invalid keys");
+        help.AppendLine("├ /invalid_sweep_status - Invalid sweep coverage");
         help.AppendLine("├ /stop_verifier &lt;id&gt; - Stop a job");
         help.AppendLine("├ /verifier_jobs - List verifier jobs");
         help.AppendLine("└ /api_types - List supported API types");
@@ -1150,6 +1160,121 @@ public class TelegramBotService : BackgroundService
 
         var modeMsg = reVerifyOnly ? "Re-verification" : "Standard verification";
         await _botClient.SendMessage(chatId, $"✅ Verifier ({modeMsg}) started! Job ID: <code>{System.Net.WebUtility.HtmlEncode(jobId)}</code>", parseMode: ParseMode.Html, cancellationToken: ct);
+    }
+
+    private static DateTime? _lastInvalidSweepCutoff;
+
+    /// <summary>
+    /// Starts a one-pass sweep over keys previously marked Invalid. Invalid rows
+    /// are normally excluded from verification forever, so this is the only way
+    /// to recover keys that were misattributed before the claimant fix.
+    /// </summary>
+    private async Task HandleReVerifyInvalidCommand(long chatId, string args, CancellationToken ct)
+    {
+        HashSet<ApiTypeEnum>? selectedTypes = null;
+
+        if (!string.IsNullOrWhiteSpace(args))
+        {
+            var set = new HashSet<ApiTypeEnum>();
+            foreach (var typeName in args.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (Enum.TryParse<ApiTypeEnum>(typeName.Trim(), true, out var apiType))
+                    set.Add(apiType);
+            }
+            if (set.Count > 0) selectedTypes = set;
+        }
+
+        var isAlreadyRunning = _jobManager.GetAllJobs().Any(j => j.JobType == "Verifier" && j.Status == "Running");
+        if (isAlreadyRunning)
+        {
+            await _botClient.SendMessage(chatId, "?? <b>Verifier is already running!</b>\nWait for it to finish or stop it first.", parseMode: ParseMode.Html, cancellationToken: ct);
+            return;
+        }
+
+        var cutoff = DateTime.UtcNow;
+        _lastInvalidSweepCutoff = cutoff;
+
+        var jobId = _jobManager.StartJob("Verifier", async (cancellationToken) =>
+        {
+            using var scope = _serviceProvider.CreateScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<DBContext>();
+            var dbContextFactory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<DBContext>>();
+            var httpClientFactory = scope.ServiceProvider.GetRequiredService<IHttpClientFactory>();
+            var verifier = new VerifierService(
+                dbContext,
+                dbContextFactory,
+                httpClientFactory,
+                selectedTypes,
+                reVerifyOnly: false,
+                includeInvalid: true,
+                invalidSweepCutoff: cutoff);
+            await verifier.RunAsync(cancellationToken);
+        }, chatId);
+
+        var scopeText = selectedTypes != null ? string.Join(", ", selectedTypes) : "All API types";
+        var sb = new StringBuilder();
+        sb.AppendLine("?? <b>INVALID-KEY SWEEP STARTED</b>");
+        sb.AppendLine("??????????????????");
+        sb.AppendLine($"?? <b>Scope:</b> <code>{System.Net.WebUtility.HtmlEncode(scopeText)}</code>");
+        sb.AppendLine($"?? <b>Cutoff:</b> <code>{cutoff:u}</code>");
+        sb.AppendLine($"?? <b>Job:</b> <code>{System.Net.WebUtility.HtmlEncode(jobId)}</code>");
+        sb.AppendLine();
+        sb.AppendLine("<i>Every Invalid row older than the cutoff is re-checked once with the claimant logic. Junk rows are rejected locally. Progress: /invalid_sweep_status</i>");
+
+        await _botClient.SendMessage(chatId, sb.ToString(), parseMode: ParseMode.Html, cancellationToken: ct);
+    }
+
+    /// <summary>
+    /// Shows how many Invalid rows still predate the sweep cutoff. Pending = 0
+    /// means every Invalid row has been re-checked at least once since the cutoff.
+    /// </summary>
+    private async Task HandleInvalidSweepStatusCommand(long chatId, CancellationToken ct)
+    {
+        var running = _jobManager.GetAllJobs()
+            .Where(j => j.JobType == "Verifier" && j.Status == "Running")
+            .OrderByDescending(j => j.StartedAt)
+            .FirstOrDefault();
+
+        var cutoff = running?.StartedAt ?? _lastInvalidSweepCutoff ?? DateTime.UtcNow;
+
+        var statusMsg = await _botClient.SendMessage(chatId, "?? <b>Calculating sweep coverage...</b>", parseMode: ParseMode.Html, cancellationToken: ct);
+
+        using var scope = _serviceProvider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DBContext>();
+
+        var total = await db.APIKeys.CountAsync(ct);
+        var invalidTotal = await db.APIKeys.CountAsync(k => k.Status == ApiStatusEnum.Invalid, ct);
+        var pending = await db.APIKeys.CountAsync(k =>
+            k.Status == ApiStatusEnum.Invalid &&
+            (k.LastCheckedUTC == null || k.LastCheckedUTC < cutoff), ct);
+        var recovered = await db.APIKeys.CountAsync(k =>
+            (k.Status == ApiStatusEnum.Valid || k.Status == ApiStatusEnum.ValidNoCredits) &&
+            k.LastCheckedUTC >= cutoff, ct);
+        var validTotal = await db.APIKeys.CountAsync(k =>
+            k.Status == ApiStatusEnum.Valid || k.Status == ApiStatusEnum.ValidNoCredits, ct);
+
+        var rechecked = Math.Max(0, invalidTotal - pending);
+        var percent = invalidTotal == 0 ? 100 : (rechecked * 100.0 / invalidTotal);
+
+        var sb = new StringBuilder();
+        sb.AppendLine("?? <b>INVALID-KEY SWEEP STATUS</b>");
+        sb.AppendLine("??????????????????");
+        sb.AppendLine($"?? <b>Cutoff:</b> <code>{cutoff:u}</code>");
+        sb.AppendLine(running != null ? "?? <b>Sweep:</b> running" : "?? <b>Sweep:</b> not running");
+        sb.AppendLine();
+        sb.AppendLine($"?? <b>Invalid total:</b> <code>{invalidTotal}</code>");
+        sb.AppendLine($"?? <b>Rechecked:</b> <code>{rechecked}</code> ({percent:F1}%)");
+        sb.AppendLine($"?? <b>Pending:</b> <code>{pending}</code>");
+        sb.AppendLine($"?? <b>Recovered to Valid:</b> <code>{recovered}</code>");
+        sb.AppendLine();
+        sb.AppendLine($"?? <b>DB rows:</b> <code>{total}</code>");
+        sb.AppendLine($"?? <b>Valid / no-credit:</b> <code>{validTotal}</code>");
+        sb.AppendLine();
+        sb.AppendLine(pending == 0
+            ? "<b>? Coverage complete:</b> every Invalid row older than the cutoff has been re-checked."
+            : "<i>Run /reverify_invalid to continue. A new sweep resumes from the current time; rows already checked are not repeated.</i>");
+
+        await _botClient.EditMessageText(chatId, statusMsg.MessageId, sb.ToString(), parseMode: ParseMode.Html, cancellationToken: ct);
     }
 
     private async Task HandleStopJobCommand(long chatId, string jobId, string type, bool isAdmin, CancellationToken ct)
