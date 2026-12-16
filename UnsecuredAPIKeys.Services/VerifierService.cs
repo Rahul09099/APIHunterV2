@@ -67,6 +67,17 @@ public class VerifierService(
     private readonly HashSet<ApiTypeEnum>? _selectedApiTypes = selectedApiTypes;
     private readonly bool _includeInvalid = includeInvalid;
     private readonly DateTime? _invalidSweepCutoff = invalidSweepCutoff;
+
+    // Providers whose old patterns matched bare 32/40-char tokens. Their rows are
+    // mostly hashes and fragments, so the sweep handles them after every
+    // attributable provider has been rechecked.
+    private static readonly ApiTypeEnum[] LegacyBarePatternProviders =
+    [
+        ApiTypeEnum.Cohere,
+        ApiTypeEnum.ElevenLabs,
+        ApiTypeEnum.PiAPI,
+        ApiTypeEnum.WeatherApi
+    ];
     private CancellationTokenSource? _cancellationTokenSource;
 
     private int _validCount;
@@ -326,7 +337,8 @@ public class VerifierService(
         }
 
         var keysToSweep = await query
-            .OrderBy(k => k.LastCheckedUTC)
+            .OrderBy(k => LegacyBarePatternProviders.Contains(k.ApiType) ? 1 : 0)
+            .ThenBy(k => k.LastCheckedUTC)
             .ThenBy(k => k.Id)
             .Take(LiteLimits.INVALID_SWEEP_BATCH_SIZE)
             .ToListAsync(_cancellationTokenSource!.Token);
