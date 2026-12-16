@@ -16,10 +16,11 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
         public override IEnumerable<string> RegexPatterns =>
         [
-            @"[A-Za-z0-9]{32}",  // ElevenLabs uses 32-char alphanumeric tokens
-            @"elevenlabs[_-]?[A-Za-z0-9]{32,}",
-            @"ELEVEN_API_KEY",
-            @"ELEVENLABS_API_KEY"
+            // ElevenLabs keys have no unique prefix. A bare 32-char
+            // alphanumeric pattern matches every MD5/SHA slice and commit id,
+            // so ownership requires the env/assignment context.
+            @"(?i)\bELEVEN(?:LABS)?_API_KEY\b[^\r\n]{0,20}?[=:][^\r\n]{0,10}?[""']?([A-Za-z0-9_\-]{20,})",
+            @"(?i)\belevenlabs[_-]?[A-Za-z0-9]{32,}\b"
         ];
 
         public ElevenLabsProvider() : base() { }

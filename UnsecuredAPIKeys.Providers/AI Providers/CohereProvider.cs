@@ -15,10 +15,12 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
         public override IEnumerable<string> RegexPatterns =>
         [
-            @"[A-Za-z0-9]{40}",  // Cohere uses 40-char tokens
-            @"cohere[_-]?[A-Za-z0-9]{32,}",
-            @"COHERE_API_KEY",
-            @"CO_API_KEY"
+            // Cohere keys have no distinctive prefix. A bare 40-char
+            // alphanumeric pattern matches every git SHA and base64 slice, so
+            // ownership requires the env/assignment context.
+            @"(?i)\bCOHERE(?:_API)?_KEY\b[^\r\n]{0,20}?[=:][^\r\n]{0,10}?[""']?([A-Za-z0-9]{32,})",
+            @"(?i)\bCO_API_KEY\b[^\r\n]{0,20}?[=:][^\r\n]{0,10}?[""']?([A-Za-z0-9]{32,})",
+            @"(?i)\bcohere[_-]?[A-Za-z0-9]{32,}\b"
         ];
 
         public CohereProvider() : base() { }

@@ -26,7 +26,11 @@ namespace UnsecuredAPIKeys.Providers.Maps_Providers
 
         public override IEnumerable<string> RegexPatterns =>
         [
-            @"\b[a-f0-9]{31,32}\b"
+            // WeatherAPI keys are 32 lowercase hex chars — the same shape as an
+            // MD5 digest. A bare pattern matches every hash, so require the
+            // env/assignment context.
+            @"(?i)\bWEATHER(?:API)?(?:_API)?_KEY\b[^\r\n]{0,20}?[=:][^\r\n]{0,10}?[""']?([a-f0-9]{28,32})",
+            @"(?i)\bweatherapi[_-]?[a-f0-9]{28,32}\b"
         ];
 
         public WeatherApiProvider() : base() { }

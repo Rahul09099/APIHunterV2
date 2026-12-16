@@ -11,6 +11,7 @@ using UnsecuredAPIKeys.Data.Models;
 using UnsecuredAPIKeys.Providers;
 using UnsecuredAPIKeys.Providers._Interfaces;
 using UnsecuredAPIKeys.Providers.Catalog;
+using UnsecuredAPIKeys.Providers.Common;
 
 namespace UnsecuredAPIKeys.Services;
 
@@ -1649,6 +1650,23 @@ public class ScraperService
                     var apiKey = (provider.ApiType == ApiTypeEnum.ServerCredential || match.Groups.Count <= 1)
                         ? match.Value
                         : match.Groups[1].Value;
+
+                    // Reject env-var names, placeholders and slices of longer
+                    // tokens before they become rows. Several legacy provider
+                    // patterns are deliberately broad; without this a git SHA
+                    // or the literal text "COHERE_API_KEY" is stored as a key.
+                    if (provider.ApiType != ApiTypeEnum.ServerCredential)
+                    {
+                        var span = match.Groups.Count > 1 && match.Groups[1].Success
+                            ? match.Groups[1]
+                            : match;
+
+                        if (KeyCandidateGuards.LooksLikeJunk(apiKey) ||
+                            KeyCandidateGuards.IsEmbeddedInLargerToken(content, span.Index, span.Length))
+                        {
+                            continue;
+                        }
+                    }
 
                         // Special handling for Kling AI (Access Key + Secret Key pairing)
                         if (provider.ApiType == ApiTypeEnum.KlingAI && !apiKey.Contains(':'))

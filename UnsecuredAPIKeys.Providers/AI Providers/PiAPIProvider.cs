@@ -19,12 +19,12 @@ namespace UnsecuredAPIKeys.Providers.AI_Providers
 
         public override IEnumerable<string> RegexPatterns =>
         [
-            // Variable assignments in code
-            @"(?i)PIAPI[_-]?KEY.*?[""']([a-zA-Z0-9]{20,})[""']",
-            @"(?i)X[_-]API[_-]KEY.*?[""']([a-zA-Z0-9]{20,})[""']",
-            @"(?i)piapi[_-]?secret.*?[""']([a-zA-Z0-9]{20,})[""']",
-            // Raw keys (risky but PiAPI keys are often standalone alphanumeric strings)
-            @"\b[a-zA-Z0-9]{32,}\b"
+            // PiAPI keys are plain alphanumeric strings with no unique prefix,
+            // so a raw "32+ chars" pattern matches every hash in every repo.
+            // Ownership requires the variable/assignment context.
+            @"(?i)\bPIAPI[_-]?KEY\b[^\r\n]{0,20}?[=:][^\r\n]{0,10}?[""']?([a-zA-Z0-9]{20,})",
+            @"(?i)\bX[_-]API[_-]KEY\b[^\r\n]{0,20}?[=:][^\r\n]{0,10}?[""']?([a-zA-Z0-9]{20,})",
+            @"(?i)\bpiapi[_-]?secret\b[^\r\n]{0,20}?[=:][^\r\n]{0,10}?[""']?([a-zA-Z0-9]{20,})"
         ];
 
         public PiAPIProvider() : base() { }

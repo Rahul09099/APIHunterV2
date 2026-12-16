@@ -8,6 +8,7 @@ using UnsecuredAPIKeys.Data.Common;
 using UnsecuredAPIKeys.Data.Models;
 using UnsecuredAPIKeys.Providers;
 using UnsecuredAPIKeys.Providers._Interfaces;
+using UnsecuredAPIKeys.Providers.Common;
 
 namespace UnsecuredAPIKeys.Services;
 
@@ -393,6 +394,21 @@ public class VerifierService(
         // key whose checks kept failing could never be moved out of the Valid pool.
         key.ValidationResponse = null;
 
+        // Retire pre-existing junk rows (env-var names, placeholders) without
+        // spending provider calls on them. These were stored before the scrape
+        // guards existed and can never validate.
+        if (key.ApiType != ApiTypeEnum.ServerCredential && KeyCandidateGuards.LooksLikeJunk(key.ApiKey))
+        {
+            key.Status = ApiStatusEnum.Invalid;
+            key.ValidationResponse = "Rejected: env-var name or placeholder, not a credential.";
+            key.LastCheckedUTC = DateTime.UtcNow;
+            key.ErrorCount = 0;
+            await PurgeKeyReferencesAsync(localDb, key);
+            Interlocked.Increment(ref _invalidCount);
+            MetricsService.Instance.RecordInvalid();
+            return false;
+        }
+
         // Build list of providers to try, starting with the assigned one
         var providersToTry = GetProvidersToTry(key);
 
@@ -405,6 +421,9 @@ public class VerifierService(
         }
 
         // Try each matching provider until one succeeds
+        bool sawTransientFailure = false;
+        string? transientDetail = null;
+
         foreach (var provider in providersToTry)
         {
             // Acquire per-provider rate limit slot before making the API call
@@ -546,56 +565,28 @@ public class VerifierService(
                         continue;
 
                     case Providers.Common.ValidationAttemptStatus.Unauthorized:
-                        // The assigned provider explicitly rejected the key. Treat that
-                        // as definitive: don't let a broad fallback regex (PiAPI matches
-                        // any 32+ char alphanumeric token) "rescue" a revoked key and
-                        // keep it marked Valid. The leaked case is the same outcome.
-                        key.Status = ApiStatusEnum.Invalid;
+                        // A 401/403 from one claimant is not final: the key may
+                        // belong to another provider whose pattern captures the
+                        // same string (a legacy OpenAI sk- key is also claimed by
+                        // DeepSeek and StabilityAI). Keep trying the remaining
+                        // whole-key claimants before declaring it Invalid.
                         key.ValidationResponse = result.Detail ?? "Unauthorized";
-                        key.ErrorCount = 0;
-                        Interlocked.Increment(ref _invalidCount);
-                        MetricsService.Instance.RecordInvalid();
-
-                        // Optimization: Purge references for invalid keys to save space
-                        await PurgeKeyReferencesAsync(localDb, key);
-
-                        return false;
+                        continue;
 
                     case Providers.Common.ValidationAttemptStatus.NetworkError:
-                        // Network error - don't try other providers, just increment error count
                         MetricsService.Instance.RecordNetworkError();
-                        key.ErrorCount++;
-                        if (key.ErrorCount >= 3)
-                        {
-                            key.Status = ApiStatusEnum.Error;
-                            key.ValidationResponse = $"Network error: {result.Detail}";
-                        }
-                        return false;
+                        sawTransientFailure = true;
+                        transientDetail = $"Network error: {result.Detail}";
+                        continue;
 
                     case Providers.Common.ValidationAttemptStatus.ValidationUnavailable:
-                        // The provider could not validate right now (HTTP 429, 5xx, overloaded,
-                        // suspended project, etc.). This says nothing about whether the key is
-                        // valid, so NEVER mark it Invalid or purge its references here.
-                        key.ErrorCount++;
-                        key.ValidationResponse = result.Detail ?? "Validation temporarily unavailable";
-
-                        if (key.Status == ApiStatusEnum.Valid)
-                        {
-                            // "Valid" must mean "the last completed check proved this key
-                            // works." A rate limit, timeout or blocked auth attempt proves
-                            // nothing, so a previously-Valid key is demoted to Error (not
-                            // Invalid) and re-checked later. This is what kept dead keys
-                            // in the Valid pool: the probe said "could not verify" and the
-                            // status was left untouched forever.
-                            key.Status = ApiStatusEnum.Error;
-                            Console.WriteLine($"[yellow]↓ Demoted Valid→Error (unproven): {Markup.Escape(provider.ProviderName)} key #{key.Id}[/]");
-                        }
-                        else if (key.ErrorCount >= 3 && key.Status == ApiStatusEnum.Unverified)
-                        {
-                            key.Status = ApiStatusEnum.Error;
-                        }
-                        Console.WriteLine($"[yellow]~ Validation unavailable for {Markup.Escape(provider.ProviderName)} key #{key.Id}: {Markup.Escape(result.Detail ?? "transient error")}[/]");
-                        return false;
+                        // The provider could not validate right now (HTTP 429, 5xx,
+                        // overloaded, suspended project, etc.). This says nothing
+                        // about whether the key is valid, so try the other claimants
+                        // and, if none prove it, leave it for a later check.
+                        sawTransientFailure = true;
+                        transientDetail = result.Detail ?? "Validation temporarily unavailable";
+                        continue;
 
                     default:
                         // Provider-specific error - try next provider
@@ -614,6 +605,30 @@ public class VerifierService(
                 // Always release the rate limit slot, whether we returned, continued, or threw
                 semaphore.Release();
             }
+        }
+
+        key.LastCheckedUTC = DateTime.UtcNow;
+
+        // At least one claimant could not answer (429/5xx/network). If no
+        // claimant proved the key, this is an unproven check, not a rejection:
+        // count it once and leave the key for a later attempt.
+        if (sawTransientFailure)
+        {
+            key.ErrorCount++;
+            key.ValidationResponse = transientDetail ?? "Validation temporarily unavailable";
+
+            if (key.Status is ApiStatusEnum.Valid or ApiStatusEnum.ValidNoCredits)
+            {
+                key.Status = ApiStatusEnum.Error;
+                Console.WriteLine($"[yellow]↓ Demoted Valid→Error (unproven): key #{key.Id}[/]");
+            }
+            else if (key.ErrorCount >= 3 && key.Status == ApiStatusEnum.Unverified)
+            {
+                key.Status = ApiStatusEnum.Error;
+            }
+
+            Console.WriteLine($"[yellow]~ Validation unavailable for key #{key.Id}: {Markup.Escape(transientDetail ?? "transient error")}[/]");
+            return false;
         }
 
         // No provider produced proof that the key works. For a previously Valid key
@@ -677,59 +692,43 @@ public class VerifierService(
     }
 
     /// <summary>
-    /// Gets providers to try for a key, ordered by: assigned provider first, then other matching providers.
+    /// Gets the providers that may own this key: the assigned provider first,
+    /// then every other provider whose pattern captures the whole key string.
+    /// Partial/fragment matches are ignored — they are the source of the
+    /// "git SHA stored as ElevenLabs key" noise and can never be proven valid.
     /// </summary>
     private List<IApiKeyProvider> GetProvidersToTry(APIKey key)
     {
         var result = new List<IApiKeyProvider>();
+        var added = new HashSet<ApiTypeEnum>();
 
         // First, add the assigned provider (if it exists)
         var assignedProvider = _providers.FirstOrDefault(p => p.ApiType == key.ApiType);
         if (assignedProvider != null)
         {
-            // The assigned provider is authoritative. Do NOT fall back to other
-            // providers when it returns an error: broad scraper patterns (PiAPI's
-            // "32+ alphanumeric chars", ElevenLabs' bare 32-char pattern, Cohere's
-            // bare 40-char pattern) would otherwise "validate" a revoked key as a
-            // different provider and put it back in the Valid pool.
-            // Fallback is only useful for keys whose type is genuinely unknown.
             result.Add(assignedProvider);
-            return result;
+            added.Add(assignedProvider.ApiType);
         }
 
-        // Then add other providers whose patterns match this key
+        // Then add other providers that claim the complete key. A 401 from the
+        // assigned provider is not final when a specific prefix (sk-, gsk_, etc.)
+        // or a catalog env-var pattern proves the same string belongs elsewhere.
         foreach (var provider in _providers)
         {
-            // Skip the already-added assigned provider
-            if (provider.ApiType == key.ApiType)
+            if (added.Contains(provider.ApiType))
                 continue;
 
-            // Note: We intentionally do NOT filter by _selectedApiTypes here.
-            // If the user selected "DeepSeek" but we found a key that matches "OpenAI" patterns,
-            // we should try validating it as OpenAI as a fallback if DeepSeek fails.
-            // The _selectedApiTypes filter is used to select WHICH keys to run, not HOW to run them.
+            // Note: intentionally not filtered by _selectedApiTypes. The
+            // selection decides WHICH keys run, not which provider may own one.
+            if (!KeyCandidateGuards.ClaimsWholeKey(provider.RegexPatterns, key.ApiKey))
+                continue;
 
-            // Check if any of this provider's patterns match the key
-            foreach (var pattern in provider.RegexPatterns)
-            {
-                try
-                {
-                    var regex = new System.Text.RegularExpressions.Regex(pattern, System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(2));
-                    if (regex.IsMatch(key.ApiKey))
-                    {
-                        result.Add(provider);
-                        break; // One match is enough for this provider
-                    }
-                }
-                catch (System.Text.RegularExpressions.RegexMatchTimeoutException ex)
-                {
-                    logger?.LogWarning(ex, "Regex matching timed out for provider {Provider}", provider.ProviderName);
-                }
-                catch (ArgumentException ex)
-                {
-                    logger?.LogWarning(ex, "Invalid regex pattern for provider {Provider}", provider.ProviderName);
-                }
-            }
+            result.Add(provider);
+            added.Add(provider.ApiType);
+
+            // Safety bound: whole-key matches should be 1-4 providers.
+            if (result.Count >= 10)
+                break;
         }
 
         return result;

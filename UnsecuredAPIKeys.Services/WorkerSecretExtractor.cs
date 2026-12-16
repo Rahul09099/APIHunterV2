@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using UnsecuredAPIKeys.Data.Common;
 using UnsecuredAPIKeys.Providers;
 using UnsecuredAPIKeys.Providers._Interfaces;
+using UnsecuredAPIKeys.Providers.Common;
 
 namespace UnsecuredAPIKeys.Services;
 
@@ -86,6 +87,19 @@ public sealed class WorkerSecretExtractor
                 if (value.Length == 0 || !seen.Add(value))
                 {
                     continue;
+                }
+
+                if (provider.ApiType != ApiTypeEnum.ServerCredential)
+                {
+                    var span = match.Groups.Count > 1 && match.Groups[1].Success
+                        ? match.Groups[1]
+                        : match;
+
+                    if (KeyCandidateGuards.LooksLikeJunk(value) ||
+                        KeyCandidateGuards.IsEmbeddedInLargerToken(content, span.Index, span.Length))
+                    {
+                        continue;
+                    }
                 }
 
                 findings.Add(new WorkerSecretFinding(provider.ApiType, value));
