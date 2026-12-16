@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 
 namespace UnsecuredAPIKeys.Providers.Common;
@@ -9,6 +10,16 @@ namespace UnsecuredAPIKeys.Providers.Common;
 /// </summary>
 public static class KeyCandidateGuards
 {
+    // Provider patterns are fixed, so compile each one once. Verification runs
+    // this on every key; recompiling ~680 regexes per key was measurable.
+    private static readonly ConcurrentDictionary<string, Regex> RegexCache = new(StringComparer.Ordinal);
+
+    private static Regex GetRegex(string pattern) =>
+        RegexCache.GetOrAdd(pattern, static p => new Regex(
+            p,
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+            TimeSpan.FromSeconds(1)));
+
     // ENV assignment example, placeholder text, etc. A real key is random;
     // an all-caps *_API_KEY / *_TOKEN literal is documentation, not a secret.
     private static readonly Regex EnvVarName = new(
@@ -93,12 +104,7 @@ public static class KeyCandidateGuards
         {
             try
             {
-                var regex = new Regex(
-                    pattern,
-                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-                    TimeSpan.FromSeconds(1));
-
-                var match = regex.Match(key);
+                var match = GetRegex(pattern).Match(key);
                 if (!match.Success)
                     continue;
 
