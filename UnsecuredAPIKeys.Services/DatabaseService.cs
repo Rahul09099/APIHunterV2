@@ -1663,6 +1663,10 @@ public class DatabaseService
                 "PLESK_", "filename:.bash_history", "filename:id_rsa", "extension:env"
             };
 
+            // Generated models.dev catalog coverage: one targeted query per env var.
+            // Grouped under "Catalog AI Providers" by InferProviderFromQuery.
+            defaults.AddRange(ApiCatalog.SeedQueries);
+
             var existingQueries = await context.SearchQueries.Select(q => q.Query).ToListAsync();
             var existingSet = new HashSet<string>(existingQueries);
             bool addedAny = false;
